@@ -1,0 +1,77 @@
+
+/* Timing is part of the studio chrome. It is never drawn onto the poster. */
+#perfStrip,#usageStrip,.meterHead,.times{display:flex;align-items:center}
+#perfStrip{gap:13px;height:calc(100% - 4px);margin-left:auto;padding:0 7px;min-width:0;font-size:12px;line-height:1;white-space:nowrap}
+#perfStrip>span:not(#usageStrip),#usageStrip>span{display:inline-flex;gap:5px;text-align:left}
+#perfStrip b,.meterRow b,.logLine b{font-weight:500;font-variant-numeric:tabular-nums}
+#perfStrip b{color:#d6dcdf;min-width:50px}
+#perfStrip i:first-child,#perfToggle[aria-expanded=true],.meterHead>i{color:var(--mint)}
+#perfStrip:hover,#perfStrip[aria-expanded=true],#perfToggle[aria-expanded=true]{background:#2b3433;color:#e0f5eb}
+#perfStrip[aria-expanded=true] i:last-child{transform:rotate(180deg)}
+#usageStrip{gap:13px;border-left:1px solid var(--border2);padding-left:14px}
+#usageStrip b{min-width:57px}
+#cpuUse,#gpuUse{min-width:39px!important}
+#elapsed{color:var(--mint);font-variant-numeric:tabular-nums;white-space:nowrap}
+#performancePanel{position:fixed;bottom:43px;right:17px;z-index:9;
+ width:min(358px,calc(100vw - 24px));max-height:calc(100dvh - 90px);overflow:auto;
+ color:var(--ink);font-size:12px;line-height:1.4;background:#1b1f22;
+ border:1px solid #41464b;border-radius:13px;box-shadow:0 16px 60px #0009,0 1px 6px #0005;padding:0 17px 14px;
+ font-variant-numeric:tabular-nums;scrollbar-width:thin}
+.meterHead{gap:8px;padding:11px 0 12px}
+.meterHead h3{font-size:14px;font-weight:600}
+#meterSignal{font-size:11px;margin-left:auto;color:var(--muted)}
+#perfClose{width:25px;height:25px;margin-right:-5px}
+.times{padding:12px 3px 13px;background:#13171a;border-radius:8px;border:1px solid #2e3439;gap:0}
+.times span{text-align:center;font-size:11.5px;color:#a8b2bb;flex:1;min-width:0}
+.times span+span{border-left:1px solid var(--border)}
+.times b{display:block;color:var(--ink);font:600 15px/1.3 'Segoe UI',sans-serif;font-variant-numeric:tabular-nums;white-space:nowrap;margin-top:4px;letter-spacing:-.15px}
+.times #panelRender{color:var(--mint)}
+#hardware{margin-top:12px}
+.hdSetting .select{width:61%}
+.cacheTitle{border-top:1px solid #34393e;margin-top:8px;padding-top:8px}
+#cacheTitle,#purgeMemory{color:var(--mint)}
+#cacheUse,#cacheBudget{line-height:1.6}
+#purgeMemory{font-size:11px}
+@media(max-height:740px){.output .hdSetting{margin-bottom:6px}.output .hdSetting select{height:28px}}
+.hdSetting select{color:#d4e8df}
+.hdSetting select:hover{border-color:#6d9081}
+#performancePanel .renderDetails{color:#aab4bc;font-size:11.5px;line-height:1.6;margin:10px 1px 2px;overflow-wrap:anywhere}
+.reportLine{display:flex;align-items:baseline;justify-content:space-between;gap:4px;font-size:12px;color:#d6dce0}
+#hdTime{font-weight:500;color:var(--mint)}
+#hdNote,#loadParts,#exportParts{margin-top:3px}
+@media(max-height:825px){.hdSetting select{height:26px}.hdSetting .select i{top:6px}}
+.meterRow,.logLine{display:grid;grid-template-columns:1.05fr .92fr 1fr 1fr;gap:6px;align-items:center;text-align:right;min-height:30px}
+.meterRow span:first-child,.logLine span:first-child{text-align:left;color:#c7cfd5}
+.meterRow svg{width:100%;height:21px;overflow:visible}
+.meterRow b:last-child{color:#b7c1c9}
+.logLine{grid-template-columns:1.35fr 1fr 1fr;min-height:26px}
+.meterHistory:has(#gpuLogLabel:not([hidden])) .logLine{grid-template-columns:1.43fr 1fr 1fr 1fr;column-gap:4px}
+.meterHistory:has(#gpuLogLabel:not([hidden])) .logLine span:has(small) time{display:none}
+.logLine b{white-space:nowrap}
+.logLine b.skipped{font-size:11px;color:#9aa4ae}
+@media(max-width:359px){.logLine time{display:none}.logLine{font-size:11px}}
+.times:has(#gpuTimeBox:not([hidden])) b{font-size:13px}
+.logLine time{font-size:11px;color:#87929d;margin-left:8px}
+.logLine small{color:var(--mint);font-size:10px;margin-left:6px}
+@media(max-width:425px){.logLine span:has(small) time{display:none}}
+.meterLabels,.meterLabels span:first-child{font-size:11px;color:#97a2ad;min-height:23px;margin-bottom:3px}
+.meterLabels span:first-child{color:#bdc6ce;font-weight:600;font-size:12px}
+#performancePanel p{color:#96a0ab;line-height:1.55;font-size:11.5px;margin:8px 0 0;overflow-wrap:anywhere}
+.meterHistory{border-top:1px solid var(--border);margin-top:13px;padding-top:10px}
+footer{gap:15px}
+.local{white-space:nowrap;padding-left:14px;min-width:max-content}
+.hints{margin-left:auto}
+.hints+#perfStrip{margin-left:0}
+@media(max-width:1530px){.hints{display:none}.hints+#perfStrip{margin-left:auto}}
+@media(max-width:1810px){body.hasMetrics .hints{display:none}body.hasMetrics #perfStrip{margin-left:auto}}
+@media(max-width:1390px){body.hasMetrics #stats span:nth-child(3),body.hasMetrics #stats span:nth-child(4){display:none}}
+@media(max-width:1200px){body.hasMetrics #stats span:nth-child(2){display:none}#perfStrip,#usageStrip{gap:9px}}
+@media(max-width:1060px){body.hasMetrics #stats{display:none}.local{display:none}#perfStrip{margin-inline:auto!important}#stats span:nth-child(n+3){display:none}}
+@media(max-width:875px){#stats span:nth-child(2){display:none}#perfStrip,#usageStrip{gap:7px}#usageStrip{padding-left:8px}#perfStrip{padding-inline:3px;font-size:11.5px}}
+@media(max-width:790px){#usageStrip span:nth-child(4){display:none}#notice span{display:none}}
+@media(max-width:720px){#performancePanel{right:12px;top:52px;bottom:auto;max-height:calc(100dvh - 68px)}
+ #busy{flex-wrap:wrap;gap:7px;padding:10px;max-width:96%;font-size:12px}#progress{white-space:normal}#elapsed{font-size:11px}}
+@media(max-width:450px){#perfToggle{width:24px}.tools .icon{width:26px}.tools{gap:1px}#notice:not([hidden])~span{display:none}
+ .crumb:has(#notice:not([hidden])) #resolution{display:none}.toptools{padding-inline:9px}}
+@media(max-width:374px){#performancePanel{padding-inline:11px}.meterRow{grid-template-columns:1.05fr .7fr 1fr 1fr}.times b{font-size:13px}#resolution{display:none}}
+.focus #performancePanel{top:54px;bottom:auto;right:16px}

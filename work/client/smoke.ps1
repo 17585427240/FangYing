@@ -1,0 +1,25 @@
+﻿param([string]$InputFile,[switch]$Staging,[switch]$Motion,[switch]$Camera,[switch]$Layers,[switch]$Displays,[switch]$Cpu,[switch]$Iso,[switch]$Grid,[string]$Oversize,[ValidateSet(1024,2048,4096,8192)][int]$Width=1024,[ValidateSet(0,1,2,4,8,16,32,64,128,256)][int]$Zoom=0)
+$ErrorActionPreference='Stop'
+$binary = if ($Staging) { 'FangYingTrial.exe' } else { '../../outputs/方映投影渲染器-1.6.2.exe' }
+$exe=(Resolve-Path -LiteralPath (Join-Path $PSScriptRoot $binary)).Path
+$arguments='--smoke-test'
+if ($InputFile) { $arguments += ' "' + (Resolve-Path -LiteralPath $InputFile).Path + '"' }
+$env:FY_SMOKE_ROOT=$PSScriptRoot
+$env:FY_SMOKE_WIDTH=[string]$Width
+$env:FY_SMOKE_ZOOM=[string]$Zoom
+$env:FY_SMOKE_MOTION=if($Motion){"1"}else{"0"}
+$env:FY_SMOKE_CAMERA=if($Camera){"1"}else{"0"}
+$env:FY_SMOKE_LAYERS=if($Layers){"1"}else{"0"}
+$env:FY_SMOKE_DISPLAYS=if($Displays){"1"}else{"0"}
+$env:FY_SMOKE_GRID=if($Grid){"1"}else{"0"}
+$env:FY_SMOKE_ISO=if($Iso){"1"}else{"0"}
+$env:FY_SMOKE_CPU=if($Cpu){"1"}else{"0"}
+$env:FY_SMOKE_OVERSIZE=if($Oversize){(Resolve-Path -LiteralPath $Oversize).Path}else{""}
+$started=Get-Date
+$result=Start-Process -FilePath $exe -ArgumentList $arguments -WindowStyle Hidden -PassThru -Wait
+Get-ChildItem -LiteralPath $PSScriptRoot -Directory -Filter 'FangYingCheck-*' |
+  Where-Object { $_.CreationTime -ge $started } | ForEach-Object {
+    Write-Output $_.FullName
+    Get-Content -LiteralPath (Join-Path $_.FullName 'result.log') -Encoding UTF8
+  }
+if ($result.ExitCode -ne 0) { throw "Smoke test failed: $($result.ExitCode)" }

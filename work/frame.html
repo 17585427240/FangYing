@@ -1,0 +1,287 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=5">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline' 'wasm-unsafe-eval'; worker-src blob:; img-src 'self' data: blob:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="theme-color" content="#191b1f">
+<title>方映 1.6.2 · 投影渲染器</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath fill='%2389efbd' d='M16 0 30 8 16 16 2 8ZM2 11 15 18V32L2 25ZM30 11 17 18V32L30 25Z'/%3E%3C/svg%3E">
+<style>/*STYLE*/</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <svg width="34" height="36" viewBox="0 0 34 36" fill="none" aria-hidden="true"><path d="m17 1 15 8.5-15 8.7L2 9.5Z" fill="#a1f4cd"/><path d="m2 12.6 6 3.5v7.3l7.6 4.4v7.1L2 27Z" fill="#52bf94"/><path d="m32 12.6-13.6 7.9v14.4L32 27Z" fill="#79e4b3"/><path d="M15.6 20.5v4.3l-4.8-2.7v-4.4Z" fill="#7be7b7"/></svg>
+    <b>方映</b><span>投影渲染器</span>
+  </div>
+  <i class="divider"></i>
+  <div class="filename"><i data-i="FileBox"></i><span id="fileName">正在准备示例…</span></div>
+  <div class="actions">
+    <button id="help" class="icon" title="操作帮助与示例 (?)"><i data-i="CircleHelp"></i></button>
+    <button id="open" class="button" title="选择 .litematic 文件 (Ctrl+O)"><i data-i="FolderOpen"></i>打开投影</button>
+    <button id="save" class="primary button" title="保存 PNG 图片 (Ctrl+S)"><i data-i="Download"></i><span>导出 PNG</span></button>
+  </div>
+</header>
+<main>
+  <section id="editor" aria-label="投影预览">
+    <div class="toptools">
+      <div class="crumb"><i data-i="Image"></i><strong>成图预览</strong><span id="resolution"></span>
+        <button id="notice" hidden title="查看渲染说明"><i data-i="TriangleAlert"></i><span></span></button>
+      </div>
+      <div class="tools">
+        <div class="frameModes" role="group" aria-label="画布比例">
+          <button data-frame="classic" title="每个视图使用正方形画布">原比例</button>
+          <button data-frame="wide" title="根据预览区调整画布，导出时使用相同比例">铺满窗口</button>
+        </div>
+        <button class="icon" id="mapToggle" title="全景导航 (M)，放大或平移后显示" aria-label="全景导航" aria-pressed="true"><i data-i="Map"></i></button>
+        <button class="icon" id="perfToggle" aria-expanded="false" aria-controls="performancePanel" title="性能监视 (P)"><i data-i="Activity"></i></button>
+        <button class="icon" id="copy" title="复制成图到剪贴板"><i data-i="Copy"></i></button><button class="icon" id="focus" title="专注预览 (F)"><i data-i="Expand"></i></button>
+      </div>
+    </div>
+    <div id="stage">
+      <div id="paper"><canvas id="poster" aria-label="当前成图，可拖动旋转、滚轮缩放、右键拖动平移"></canvas></div>
+      <div id="overviewPanel" hidden>
+        <div class="overviewHead"><span id="mapTitle">全景导航</span><button id="mapFit" title="完整显示 (0)"><i data-i="Scan"></i></button><button id="mapHide" title="收起全景导航 (M)"><i data-i="X"></i></button></div>
+        <canvas id="mapCanvas" width="296" height="202" aria-label="全景导航，可点击或拖动定位" title="点击或拖动快速定位"></canvas>
+      </div>
+      <button id="locateAgain" hidden><i data-i="Scan"></i>回到全景<span>0</span></button>
+      <div id="empty" hidden>当前范围没有可见模型</div>
+      <div id="busy"><i class="spinner"></i><span id="progress">正在读取本地模型…</span><span id="elapsed" hidden></span><button id="cancelOpen" class="button" hidden>取消</button></div>
+    </div>
+    <div class="bottomtools">
+      <div class="toolbar">
+        <div class="cameraHistory">
+          <button class="icon" id="prevView" disabled title="返回上一个视角 (Alt + ←)"><i data-i="ChevronLeft"></i></button>
+          <button class="icon" id="nextView" disabled title="前往下一个视角 (Alt + →)"><i data-i="ChevronRight"></i></button>
+          <i class="divider"></i>
+        </div>
+        <button class="icon" id="ccw" title="向左旋转 90° (←)"><i data-i="RotateCcw"></i></button>
+        <button class="icon" id="cw" title="向右旋转 90° (→)"><i data-i="RotateCw"></i></button>
+        <i class="divider"></i>
+        <button class="icon" id="less" title="缩小 (−)"><i data-i="Minus"></i></button>
+        <div id="zoomControl">
+          <button id="zoom" title="还原缩放和位置 (0)">100%</button>
+          <button id="zoomPick" title="选择缩放倍数（最高 256 倍）" aria-controls="zoomPanel" aria-expanded="false"><i data-i="ChevronDown"></i></button>
+          <div id="zoomPanel" hidden role="group" aria-label="缩放倍数">
+            <div class="line"><strong>缩放倍数</strong><span>0.2 – 256 倍</span></div>
+            <div class="zoomSteps">
+              <button data-zoom="1">1×</button><button data-zoom="2">2×</button><button data-zoom="4">4×</button>
+              <button data-zoom="8">8×</button><button data-zoom="16">16×</button><button data-zoom="32">32×</button>
+              <button data-zoom="64">64×</button><button data-zoom="128">128×</button><button data-zoom="256">256×</button>
+            </div>
+            <form id="zoomForm">
+              <label><input id="zoomInput" type="number" min="0.2" max="256" step="any" inputmode="decimal" aria-label="自定义缩放倍数" required><span>倍</span></label>
+              <button type="submit" class="primary">应用</button>
+            </form>
+          </div>
+        </div>
+        <button class="icon" id="more" title="放大 (+)"><i data-i="Plus"></i></button>
+        <i class="divider"></i>
+        <button id="frameFit" title="保持当前角度，完整显示模型 (0)"><i data-i="Scan"></i><span>完整显示</span></button>
+        <button id="fit" class="icon" title="重置视角和位置 (R)"><i data-i="Undo2"></i></button>
+      </div>
+    </div>
+  </section>
+  <aside>
+    <nav role="tablist" aria-label="编辑面板">
+      <button data-tab="render" class="active" role="tab" aria-selected="true"><i data-i="SlidersHorizontal"></i>渲染</button>
+      <button data-tab="meta" role="tab" aria-selected="false"><i data-i="PanelBottom"></i>信息栏</button>
+      <button data-tab="materials" role="tab" aria-selected="false"><i data-i="Boxes"></i>方块</button>
+    </nav>
+    <div class="scroll" id="render" role="tabpanel">
+      <section class="group">
+        <div class="line heading"><h3>视图布局</h3><button id="reset" class="link" title="恢复默认渲染设置"><i data-i="Undo2"></i>重置</button></div>
+        <div class="choices">
+          <button data-dual="true" class="selected"><span class="cubes"><i data-i="Box"></i><i data-i="Box"></i></span>双视图</button>
+          <button data-dual="false"><span class="cubes"><i data-i="Box"></i></span>单视图</button>
+        </div>
+        <div class="slider"><label for="yaw">水平角</label><input id="yaw" type="range" min="0" max="360" step="1"><label class="value"><input type="number" id="yawN" min="0" max="360" aria-label="水平角数值"><span>°</span></label></div>
+        <div class="slider"><label for="pitch">俯仰角</label><input id="pitch" type="range" min="-180" max="180" step="0.1"><label class="value"><input type="number" id="pitchN" min="-180" max="180" step=".1" aria-label="俯仰角数值"><span>°</span></label></div>
+        <div class="segments directions" role="group" aria-label="完整显示指定方向">
+          <button data-preset="0,0" title="正面全景">前</button>
+          <button data-preset="180,0" title="背面全景">后</button>
+          <button data-preset="270,0" title="左侧全景">左</button>
+          <button data-preset="90,0" title="右侧全景">右</button>
+          <button data-preset="0,90" title="垂直俯视">顶</button>
+          <button data-preset="0,-90" title="垂直仰视">底</button>
+          <button data-preset="45,35.26439" title="等轴测全景">等轴</button>
+        </div>
+        <div class="line orbitOptions">
+          <button id="pickFocus" title="点击按钮后选择方块，或 Alt + 单击画面" aria-pressed="false"><i data-i="Crosshair"></i>定点旋转</button>
+          <label title="旋转时自动恢复完整显示，保留当前角度">全景旋转<input type="checkbox" role="switch" id="keepFit"></label>
+        </div>
+      </section>
+      <section class="group">
+        <div class="line heading"><h3>画面效果</h3></div>
+        <div class="line"><span>背景</span>
+          <div class="swatches" id="swatches">
+            <button data-bg="#000000" style="--color:#000000" title="纯黑"></button>
+            <button data-bg="#292d35" style="--color:#292d35" title="岩灰"></button>
+            <button data-bg="#e6e9ee" style="--color:#e6e9ee" title="浅灰"></button>
+            <button data-bg="#ffffff" style="--color:#ffffff" title="纯白"></button>
+            <button data-bg="transparent" class="checker" title="透明背景"></button>
+            <label class="custom" title="自定义颜色"><input id="custom" type="color" value="#34576c" aria-label="自定义背景颜色"></label>
+          </div>
+        </div>
+        <div class="slider"><label for="light">亮度</label><input id="light" type="range" min="40" max="160"><label class="value"><input type="number" id="lightN" min="40" max="160" aria-label="亮度百分比"><span>%</span></label></div>
+        <label class="line"><span>环境光遮蔽</span><input type="checkbox" role="switch" id="ao"></label>
+        <label class="line" title="数字显示红石线强度，标记侦测器方向、黏性活塞与投掷器"><span>红石增强</span><input type="checkbox" role="switch" id="signal"></label>
+        <label class="line" title="按投影记录的位置显示矿车实体"><span>显示矿车</span><input type="checkbox" role="switch" id="entities"></label>
+        <label class="line" id="displayLine" title="显示投影中的 block_display，按实体位置和变换绘制" hidden><span>方块展示实体 <small class="minor" id="displayTotal"></small></span><input type="checkbox" role="switch" id="displays"></label>
+      </section>
+      <section class="group">
+        <div class="line heading"><h3>显示范围</h3><span class="minor" id="visible"></span></div>
+        <div class="line"><label for="region" id="regionLabel">子区域</label><div class="select"><select id="region" title="选择要渲染的子区域"></select><button id="findRegion" aria-haspopup="dialog" aria-controls="regionPicker" hidden>全部区域</button><i data-i="ChevronDown"></i></div></div>
+        <div class="line" id="displayFilter" hidden><label for="displayType">展示材质</label><div class="select"><select id="displayType" title="只筛选方块展示实体，普通方块和矿车仍按当前范围显示"></select><i data-i="ChevronDown"></i></div></div>
+        <div class="line sectionOptions">
+          <span>剖切</span>
+          <div class="segments" role="group" aria-label="剖切轴"><button data-axis="x">X</button><button data-axis="y">Y</button><button data-axis="z">Z</button></div>
+          <div class="select"><select id="cutMode" aria-label="保留范围"><option value="below">坐标 ≤</option><option value="above">坐标 ≥</option><option value="only">仅当前层</option></select><i data-i="ChevronDown"></i></div>
+        </div>
+        <div class="line cutTools">
+          <label for="cut" id="cutLabel">最高层</label><input id="cut" type="range" step="1">
+          <input type="number" id="cutValue" step="1" aria-label="剖切坐标" placeholder="全部">
+          <button id="cutN" title="恢复全部层"><i data-i="Layers"></i>全部</button>
+        </div>
+      </section>
+      <section class="group infoLine">
+        <div class="line"><button class="inline" id="goMeta" title="编辑信息栏"><i data-i="PanelBottom"></i>底部信息栏<i data-i="ChevronRight"></i></button><input aria-label="显示底部信息栏" role="switch" type="checkbox" id="info"></div>
+      </section>
+    </div>
+    <div class="scroll" id="meta" role="tabpanel" hidden>
+      <section class="group">
+        <label class="line heading"><h3>显示底部信息栏</h3><input type="checkbox" role="switch" id="info2"></label>
+        <div class="minor note">以下内容只用于成图，原始投影文件不会被修改。</div>
+        <label class="field">投影名称<textarea id="title" rows="3" maxlength="240" spellcheck="false"></textarea></label>
+        <label class="field">保存者游戏 ID<input id="author" maxlength="60" type="text" autocomplete="off" spellcheck="false"></label>
+        <label class="field">游戏版本<input id="game" maxlength="40" type="text" placeholder="可手动填写" autocomplete="off"></label>
+        <label class="field">投影编号<input id="serial" maxlength="64" type="text" placeholder="留空时隐藏此行" autocomplete="off"></label>
+        <button class="link" id="resetMeta"><i data-i="Undo2"></i>还原文件信息</button>
+      </section>
+      <section class="group">
+        <div class="line heading"><h3>原始投影</h3></div>
+        <dl id="details"></dl>
+      </section>
+    </div>
+    <div id="materials" role="tabpanel" hidden>
+      <section class="listtop">
+        <div class="line heading"><h3>方块统计</h3><button class="link accent" id="csv"><i data-i="FileDown"></i>导出 CSV</button></div>
+        <div class="search"><i data-i="Search"></i><input id="search" type="search" aria-label="查找方块" placeholder="搜索名称或方块 ID"></div>
+        <div class="minor" id="total"></div>
+      </section>
+      <div class="scroll" id="list"></div>
+    </div>
+    <section class="output">
+      <div class="line hdSetting">
+        <label for="cacheMode"><strong>性能模式</strong></label>
+        <div class="select"><select id="cacheMode" title="极速模式保留更多投影、高清视角和显卡缓冲区。按 P 查看缓存和清理。">
+          <option value="auto">自动</option><option value="fast">极速 · 大缓存</option><option value="balanced">均衡 · 低占用</option>
+        </select><i data-i="ChevronDown"></i></div>
+      </div>
+      <div class="line hdSetting">
+        <label for="hdMode"><strong>高清渲染</strong></label>
+        <div class="select"><select id="hdMode" title="用于高清预览、导出和复制图片。显卡不可用时自动使用 CPU。">
+          <option value="auto">自动 · GPU 优先</option><option value="cpu">CPU 兼容</option>
+        </select><i data-i="ChevronDown"></i></div>
+      </div>
+      <div class="line"><strong>导出宽度</strong><span class="minor" id="widthHint">4096 px</span></div>
+      <div class="segments">
+        <button data-width="1024">1K</button><button data-width="2048">2K</button><button data-width="4096" class="selected">4K</button><button data-width="8192">8K</button>
+      </div>
+    </section>
+  </aside>
+</main>
+<footer>
+  <div id="stats"></div>
+  <div class="hints"><i data-i="Mouse"></i>左键旋转<span>·</span>右键平移<span>·</span>滚轮缩放</div>
+  <button id="perfStrip" aria-expanded="false" aria-controls="performancePanel" title="查看耗时记录与资源占用 (P)">
+    <i data-i="Activity"></i>
+    <span title="从开始读取到首张高清图完成">载入 <b id="loadMs">—</b></span>
+    <span title="最近一次移动时快速预览的绘制耗时">移动 <b id="moveMs">—</b></span>
+    <span title="本次高清图的绘制耗时，含排队时间">渲染 <b id="renderMs">—</b></span>
+    <span id="usageStrip" hidden>
+      <span>CPU <b id="cpuUse">—</b></span><span>GPU <b id="gpuUse">—</b></span>
+      <span>内存 <b id="ramUse">—</b></span><span>显存 <b id="vramUse">—</b></span>
+    </span>
+    <i data-i="ChevronUp"></i>
+  </button>
+  <div class="local" title="交互时自动加速，停止操作后恢复高清。PNG 始终按完整质量渲染。"><i></i><span id="engineStatus">本地渲染</span></div>
+</footer>
+<section id="performancePanel" hidden aria-label="性能监视">
+  <div class="meterHead"><i data-i="Activity"></i><h3>性能监视</h3><span id="meterSignal">本地计时</span><button class="icon" id="perfClose" title="关闭性能监视 (P)"><i data-i="X"></i></button></div>
+  <div class="times">
+    <span title="从打开投影到首张高清图完成">载入用时<b id="panelLoad">—</b></span>
+    <span title="最近一帧快速预览在主线程上的绘制和提交耗时">移动帧<b id="panelMove">—</b></span>
+    <span id="gpuTimeBox" title="显卡实际执行快速预览指令所用时间，与主线程的用时可能重叠" hidden>移动 GPU<b id="panelGpu">—</b></span>
+    <span title="请求高清画面到绘制完成，含排队时间">高清渲染<b id="panelRender">—</b></span>
+  </div>
+  <div class="renderDetails">
+    <div class="reportLine"><span id="hdName">高清渲染</span><b id="hdTime">等待渲染</b></div>
+    <div id="hdNote" hidden></div>
+    <div id="motionLevel" hidden></div>
+    <div id="loadParts" hidden></div>
+    <div id="exportParts" hidden></div>
+    <div class="reportLine cacheTitle"><span id="cacheTitle">渲染缓存</span><button id="purgeMemory" class="link" title="保留当前模型，释放旧投影、旧视角及临时显卡缓冲区">清理缓存</button></div>
+    <div id="cacheUse"></div>
+    <div id="cacheBudget"></div>
+  </div>
+  <div id="hardware" hidden>
+    <div class="meterRow meterLabels"><span>资源占用</span><span>近 30 秒</span><span>方映</span><span>全机</span></div>
+    <div id="usageRows"></div>
+    <p id="usageNote">含 WebView2 进程。GPU 显示最忙引擎的占用率。</p>
+  </div>
+  <p id="webNote">无法读取本机资源占用，仍可查看各阶段的渲染耗时。</p>
+  <div class="meterHistory">
+    <div class="logLine meterLabels"><span>最近操作</span><span>移动帧</span><span id="gpuLogLabel" hidden>移动 GPU</span><span>高清渲染</span></div>
+    <div id="perfLog"></div>
+    <p id="perfCaption">拖动或缩放画面后，这里会记录本次耗时。</p>
+  </div>
+</section>
+<input type="file" hidden id="picker" accept=".litematic">
+<div id="drop" hidden><i data-i="FileBox"></i><strong>松开以打开投影</strong><span>支持 .litematic 文件</span></div>
+<div id="toast" hidden role="status"></div>
+<dialog id="regionPicker" aria-labelledby="regionHeading">
+  <div class="line"><h2 id="regionHeading">选择子区域</h2><button id="regionClose" class="icon close" title="关闭"><i data-i="X"></i></button></div>
+  <div class="search"><i data-i="Search"></i><input type="search" id="regionSearch" placeholder="输入区域名称或序号，例如 #32" autocomplete="off" aria-label="按名称或序号查找子区域" aria-controls="regionMatches" role="combobox" aria-expanded="true" autofocus></div>
+  <div class="line regionTools"><span id="regionResult" role="status"></span><button id="regionAll" class="link accent"><i data-i="Layers"></i>显示全部区域</button></div>
+  <div class="scroll" id="regionMatches" role="listbox" aria-label="子区域列表"><div id="regionSpace"></div></div>
+  <div class="regionFooter"><span>↑ ↓ 选择　 Enter 打开</span><span>Esc 取消</span></div>
+</dialog>
+<dialog id="guide">
+  <div class="line"><h2>使用方映</h2><button class="icon close" title="关闭"><i data-i="X"></i></button></div>
+  <p>将 <b>.litematic</b> 文件拖到窗口，或点“打开投影”。文件与图片都在本机处理，无需联网。</p>
+  <dl><dt>旋转视角</dt><dd>左键拖动或方向键，可上下翻转</dd><dt>平移当前视图</dt><dd>右键、Shift + 拖动或 WASD</dd><dt>定点旋转</dt><dd>Alt + 单击方块，移至中心并绕它旋转</dd><dt>返回 / 前进</dt><dd>Alt + ← / →，找回刚才的视角</dd><dt>缩放模型</dt><dd>滚轮对准鼠标位置缩放　或　− / +</dd><dt>指定倍数</dt><dd>点百分比旁的箭头，选择或输入 0.2 至 256 倍</dd><dt>完整显示</dt><dd>按 0 保留角度并居中</dd><dt>重置视角</dt><dd>双击模型　或　R</dd><dt>专注预览</dt><dd>F　或　Esc 退出</dd><dt>打开 / 导出</dt><dd>Ctrl + O　/　Ctrl + S</dd></dl>
+  <p>单视图默认铺满窗口，画布和导出的 PNG 会随预览区调整比例。模型保持原有比例。选择“原比例”可将每个视图恢复为正方形。</p>
+  <p>双视图的水平角相差 180°，两个画面独立取景。切换子区域和剖切范围只影响模型，底栏和统计保留完整文件的数据。信息栏中的编号可自行填写。</p>
+  <div id="issues" hidden></div>
+  <details><summary>性能模式与缓存</summary><p>客户端会根据本机内存和独立显存选择极速或均衡。极速按需增加显卡缓冲和分块缓存，保留最近的投影和高清视角。切换后，读取预算在下一次新载入时生效。</p><p>再次选择投影时先核对文件内容。切换区域、裁切或改动模型设置可能需要重新计算。按 P 查看预算或清理缓存。缓存仅用于当前窗口，关闭时释放。</p></details>
+  <details><summary>视角与定位</summary><p>放大后旋转会跟随画面中心的可见方块。点“定点旋转”再单击方块，可以指定旋转中心。想始终看全图时打开“全景旋转”。按 0 保留当前角度并完整居中，按 R 恢复等轴视角。双视图可以分别选择中心。放大或平移时，左下角的全景导航显示当前范围。点击或拖动小地图快速定位，按 M 显示或收起。底部工具栏的返回和前进键可以切换最近的视角。改变剖面或切换投影会清空视角历史。</p></details>
+  <details><summary>查看内部结构</summary><p>在“显示范围”选 X、Y 或 Z 轴，再选保留较小坐标、较大坐标或仅当前层。拖动滑块或输入坐标后按回车。坐标以投影原点为准，包含所选层。点“全部”恢复。实体按保存时的原点筛选。大投影会重新计算剖面，请等进度完成。已放大的画面会尽量保留当前位置。</p></details>
+  <details><summary>超大投影</summary><p>文件会分段读取并解压。遇到大段重复数据时，客户端会自动加速解压并校验完整性。超过 60 万个非空气方块或 5000 万格时自动分块。旋转时使用简化预览，鼠标按住不动也会自动恢复高清。缩小后平移可复用整张高清图。PNG 和复制图片均按完整模型渲染。</p><p>原文件与解压后数据上限均为 256 GiB，最多可读 65,536 个区域。实体列表合计最多 16,777,216 条。规则方块展示实体分批存储，其余实体最多 100 万条，复杂嵌套数据另受内存预算限制。实际容量取决于几何复杂度、显存、内存和可用临时空间。</p><p>只由规则薄片构成的像素画默认以单视图正面打开。按 R 可恢复正面，放大可看材质。展示实体与普通方块分别计数。</p><p>打开期间可随时取消，原投影会保留。文件大小和解压后大小可在“信息栏”中查看。超过 256 个子区域时，可按名称搜索或输入 # 加序号定位，例如 #32。选择子区域或进行剖切，可以减少绘制量。</p></details>
+  <details><summary>方块展示实体</summary><p>投影中的 block_display 可以超出方块网格或彼此重叠。信息栏和方块清单单独统计这些实体，方块数与体积仍为原投影记录。可以在画面效果中开关展示实体。投影含多种展示材质时，可在显示范围中单独查看某种材质。剖切按实体原点筛选。</p><p>静态变换支持平移、缩放、旋转和仿射矩阵。高密度分层染色玻璃在移动时简化预览，停下和导出时按视线合成。不模拟实体动画、跟随视角旋转或游戏逻辑。</p></details>
+  <details><summary>模型、版本与兼容性</summary><p>模型与材质缓存来自本机 Minecraft Java 版 26.4.1，仅供本地使用。静态渲染使用动画首帧、默认植被色和近似液面。支持矿车和方块展示实体的静态模型，其他实体暂未绘制。部分特殊方块细节简化，缺失模型用洋红方块表示。</p></details>
+  <details><summary>显卡加速与高清渲染</summary>
+    <p>“自动”优先用 WebGPU 绘制完整模型，在设备支持的尺寸下每个像素采样 4 次。预览、导出和复制均可加速。移动时另用 WebGL 快速预览。遇到显卡不兼容或显存不足会改用 CPU，也可手动选“CPU 兼容”。</p>
+    <p>当投影由密集重复的花草、蜡烛或红石线等模型填满时，客户端会核对重复分块。符合条件的投影自动启用体素追踪，只计算当前视角可见的细节。转动时先显示外层轮廓，停下后按原模型和纹理生成高清图。此模式也支持多线程 CPU 渲染。</p>
+    <p>按 P 可查看实际使用的渲染方式。高清 GPU 计时覆盖显卡筛选、绘制和合成，不含模型准备、读回和 PNG 编码。很短的绘制可能落在两次每秒采样之间。画面静止时不持续重绘。</p>
+  </details>
+  <details><summary>性能监视与预览</summary>
+    <p>按 <b>P</b>、点击底栏耗时或顶部波形按钮，查看最近 5 次操作。载入用时从读取文件算到第一张高清图完成。移动帧显示最近一帧预览在主线程上的绘制和提交时间。设备支持计时时，另列 GPU 绘制时间。两者可能重叠。</p>
+    <p>高清渲染包括后台排队时间。连续拖动合并为一次操作。复用现成画面时标为“缓存”，被下一个视角取代的高清图标为“已跳过”。双视图可单独平移。旋转时优先用显卡预览，暂停或松手后恢复完整细节。</p>
+    <p>Windows 客户端每秒采样一次方映及其 WebView2 进程的 CPU、GPU、内存和显存，并列出全机占用。无法读取的计数器显示“—”。导出和复制图片始终使用完整模型，不包含性能面板。</p>
+  </details>
+  <div class="line helpfoot"><span>方映　1.6.2</span><button class="button" id="example"><i data-i="Box"></i>加载盾构机示例</button></div>
+</dialog>
+<script>
+/*LIBRARY*/
+</script>
+<script id="engine">
+/*ENGINE*/
+</script>
+<script>
+/*ACCEL*/
+/*UI*/
+</script>
+</body>
+</html>

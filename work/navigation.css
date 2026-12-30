@@ -1,0 +1,40 @@
+.directions{margin-top:8px}
+.directions button{min-width:0;font-weight:500}
+.directions button:last-child{flex:1.45}
+.orbitOptions{margin-top:8px;min-height:30px}
+.orbitOptions label,.orbitOptions button{display:inline-flex;align-items:center;gap:8px;font-size:12px}
+.orbitOptions button{padding:6px 11px;border:1px solid var(--border2);background:var(--control);border-radius:6px}
+.orbitOptions button:hover,.orbitOptions .selected{color:var(--mint);border-color:#56b58e;background:#233730}
+.orbitOptions button svg{width:15px;height:15px}
+#stage{touch-action:none}
+#stage.picking,#stage.picking #poster{cursor:crosshair}
+#guide{overflow-y:auto;max-height:90vh}
+.tools #mapToggle.selected{color:var(--mint)}
+#overviewPanel{position:absolute;bottom:7px;left:6px;z-index:1;padding:0 5px 5px;border:1px solid #495357;border-radius:9px;background:#1c2023ef;box-shadow:0 3px 16px #0004}
+.overviewHead{display:flex;align-items:center;padding:4px 1px 4px 5px;gap:2px;color:#b5c0c5;font-size:11px}
+.overviewHead span{flex:1}
+.overviewHead button{width:22px;height:22px;border-radius:4px}
+.overviewHead button:hover{color:#eee;background:#ffffff14}
+.overviewHead svg{width:13px;height:13px}
+#mapCanvas{display:block;width:148px;height:auto;border-radius:4px;cursor:crosshair;touch-action:none}
+#mapCanvas:active{cursor:grabbing}
+#locateAgain{position:absolute;top:10%;left:50%;transform:translateX(-50%);box-shadow:0 4px 16px #0004;background:#243932;color:var(--mint);font-weight:500;border:1px solid #528f79;padding:8px 12px}
+#locateAgain span{font-size:11px;padding:0 5px;border-radius:4px;border:1px solid #5d8878}
+@media(max-width:1080px),(max-height:780px){#mapCanvas{width:116px}.overviewHead{padding:2px 0;gap:0}.overviewHead button{width:18px}#mapTitle{font-size:10px}}
+@media(max-width:720px){.tools #mapToggle{display:none}#overviewPanel{left:0;bottom:0}#mapCanvas{width:108px}}
+.sectionOptions .segments{width:40%;margin-left:auto}
+.sectionOptions .select{width:37%;min-width:92px}
+.sectionOptions select{font-size:12px;padding:0 23px 0 8px}
+.cutTools{gap:8px}
+#cutValue{min-width:0;width:61px;flex:none;background:var(--control);border:1px solid var(--border2);border-radius:5px;font-size:12px;height:27px;text-align:center}
+#cutValue::-webkit-inner-spin-button,#cutValue::-webkit-outer-spin-button{appearance:none;margin:0}
+#cutValue:focus{border-color:var(--mint)}
+#cutN{gap:3px;color:#adb6bc;font-size:12px}
+#cutN i svg{width:13px;height:13px}
+#cutN.active,#cutN:hover{color:var(--mint)}
+.cutTools input:disabled{opacity:.5}
+.cameraHistory{display:flex;align-items:center;gap:1px}
+.cameraHistory .icon{width:26px}
+.cameraHistory button:disabled{opacity:.32;cursor:default}
+.orbitOptions #pickFocus.anchored{color:var(--mint);border-color:#54836f}
+@media(max-width:850px){.cameraHistory{display:none}}
