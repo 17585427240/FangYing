@@ -1,7 +1,9 @@
 """Read-only independent NBT checks for the three local display stress samples."""
 import struct, collections, gzip, pathlib, time, hashlib, json
-p=pathlib.Path('D:/QQ文件')
-work=pathlib.Path(__file__).parent
+import os
+p=pathlib.Path(os.environ.get('FY_SAMPLES') or 'D:/QQ文件')
+output=pathlib.Path(__file__).resolve().parents[1]/'outputs'/'tests'/'v162'
+output.mkdir(parents=True,exist_ok=True)
 marker=b'\x08\x00\x02id\x00\x17minecraft:block_display'
 pos=b'\x09\x00\x03Pos\x06\x00\x00\x00\x03'
 state=b'\x0a\x00\x0bblock_state\x08\x00\x04Name'
@@ -56,5 +58,5 @@ def inspect(name):
  assert n==count,(n,count)
  print('count',n,'min',lo,'max',hi,'names',len(names),names.most_common(12),'scales',len(scales),scales.most_common(10),'offsets',len(offsets),offsets.most_common(2),'Z',len(zs),zs.most_common(4),'atypical',atypical,'misaligned',misaligned,'raw',amt,'seconds',time.perf_counter()-t,flush=True)
  h=hashlib.sha256(f.read_bytes()).hexdigest()
- (work/(name+'.json')).write_text(json.dumps(dict(name=name,sha256=h,bytes=amt,count=n,lo=lo,hi=hi,materials={k.decode():v for k,v in names.items()}),ensure_ascii=False,indent=2),encoding='utf8')
+ (output/(name+'.json')).write_text(json.dumps(dict(name=name,sha256=h,bytes=amt,count=n,lo=lo,hi=hi,materials={k.decode():v for k,v in names.items()}),ensure_ascii=False,indent=2),encoding='utf8')
 for name in ['Overdraw-262k','_test_overdraw_262k','小鸟游星野']:inspect(name)

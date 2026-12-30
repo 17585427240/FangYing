@@ -1,4 +1,5 @@
 'use strict';
+const path=require('node:path'),{library,outputDir}=require('./paths.cjs');
 const fs=require('node:fs'),zlib=require('node:zlib'),assert=require('node:assert/strict');
 const {opts}=require('./engine162.cjs');
 const {entity,region,fixture}=require('./fixtures155.cjs');
@@ -31,10 +32,10 @@ async function read(buf){return await readLitematic(buf,'test.litematic',{forceP
  }
  assert.equal(off,packed.length);
  const bytes=zlib.gzipSync(body(count,packed),{level:1});
- fs.writeFileSync('v162/stack524289.litematic',bytes);
+ fs.writeFileSync(path.join(outputDir('v162'),'stack524289.litematic'),bytes);
  const d=await read(bytes);
  assert.equal(d.displayCount,count);
- const lib=await openLibrary(fs.readFileSync('library.gz').toString('base64'));
+ const lib=await openLibrary(library());
  const m=makeLargeScene(lib,d,opts,()=>{},128*1048576,'single');
  assert.equal(m.displays,count);assert.equal(m.stack.count,count);
  const {shift,mask,words,nodes}=m.stack;

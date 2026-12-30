@@ -6,8 +6,9 @@ from zipfile import ZipFile
 from datetime import datetime
 import json, re
 
-root = Path(__file__).resolve().parent
-qa, out = root / "v162", root.parent / "outputs"
+root = Path(__file__).resolve().parents[1]
+out = root / 'outputs'
+qa = out / 'tests' / 'v162'
 binary = out / '方映投影渲染器-1.6.2.exe'
 with ZipFile(out / '方映1.6.2-客户端.zip') as z:
     assert z.read(binary.name)==binary.read_bytes()

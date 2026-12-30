@@ -1,10 +1,10 @@
 'use strict';
 const fs=require('node:fs'),assert=require('node:assert/strict'),path=require('node:path');
-process.chdir(__dirname);
-require('./bulk.js');require('./nbt.js');
-globalThis.fyPageCodec=fs.readFileSync('page.wasm').toString('base64');
+const {wasm,sample,outputDir}=require('./paths.cjs');
+require('../src/js/bulk.js');require('../src/js/nbt.js');
+globalThis.fyPageCodec=wasm('page');
 async function test(name){
- const f=await fs.openAsBlob('D:/QQ文件/'+name+'.litematic'),ref=JSON.parse(fs.readFileSync('v162/'+name+'.json'));
+ const f=await fs.openAsBlob(sample(name)),ref=JSON.parse(fs.readFileSync(path.join(outputDir('v162'),name+'.json')));
  const timing={},d=await readLitematic(f,name,{timing,trackFile:true,forcePacked:true});
  console.log(name,d.blocks.length,d.entityCount,d.displayCount,d.entities.length,d.displaySets.length,d.residentBytes,d.nbtBytes,timing);
  assert.equal(d.displayCount,ref.count);

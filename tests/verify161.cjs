@@ -1,10 +1,10 @@
 'use strict';
-// node --expose-gc work/verify161.cjs [--boundary]
+// node --expose-gc tests/verify161.cjs [--boundary]
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),z=require('node:zlib');
-const base=path.join(__dirname,'v161'),MiB=1048576;
-fs.mkdirSync(base,{recursive:true});
-require('./bulk.js');require('./nbt.js');
-globalThis.fyPageCodec=fs.readFileSync(path.join(__dirname,'page.wasm')).toString('base64');
+const {source,wasm,outputDir}=require('./paths.cjs');
+const base=outputDir('v161'),MiB=1048576;
+require('../src/js/bulk.js');require('../src/js/nbt.js');
+globalThis.fyPageCodec=wasm('page');
 let seed=161;
 const next=()=>seed=(Math.imul(seed,1664525)+1013904223)>>>0;
 function noisy(n){const data=Buffer.alloc(n);for(let i=0;i<n;i++)data[i]=next()>>>24;return data}
@@ -87,7 +87,7 @@ async function homogeneous(){
     const b=await test();assert.equal(b.totalBlocks,expected-expected/(cells/4));
     assert.equal(b.packed[0].singleCode,undefined);
   }
-  const normal=Buffer.from(require('./example.json')[1],'base64');
+  const normal=Buffer.from(require('../assets/example.json')[1],'base64');
   const before=globalThis.fyRunCandidate,original=globalThis.fyRunReader;
   try{
     globalThis.fyRunCandidate=async()=>true;
@@ -102,7 +102,7 @@ async function homogeneous(){
   console.log('PASS uniform pages, mixed pages, invalid palette, failed CRC and system fallback');
 }
 function neighbours(){
-  const lookup=Function(fs.readFileSync(path.join(__dirname,'large.js'),'utf8')+'\nreturn regionLookup')();
+  const lookup=Function(fs.readFileSync(source('large'),'utf8')+'\nreturn regionLookup')();
   for(const count of [1,127,128,4096]){
     const items=Array.from({length:count},(_,i)=>{
       const x=next()%500-250,y1=next()%200-100,z=next()%500-250;

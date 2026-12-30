@@ -2,8 +2,9 @@
 from pathlib import Path
 import hashlib, struct, zipfile
 
-root = Path(__file__).resolve().parent
-out, qa = root.parent / 'outputs', root / 'v162'
+root = Path(__file__).resolve().parents[1]
+out = root / 'outputs'
+qa = out / 'tests' / 'v162'
 version = '1.6.2'
 exe = out / f'方映投影渲染器-{version}.exe'
 manual = out / f'方映{version}-使用说明.txt'
@@ -32,7 +33,7 @@ with zipfile.ZipFile(archive) as z:
     assert z.testzip() is None
     assert z.namelist()==[exe.name,manual.name]
     for path in [exe,manual]: assert z.read(path.name)==path.read_bytes()
-qa.mkdir(exist_ok=True)
+qa.mkdir(parents=True, exist_ok=True)
 text=''.join(sha(p)+'  '+p.name+'\n' for p in [exe,manual,archive])
 (qa/'SHA256SUMS.txt').write_text(text,encoding='utf-8')
 print(text,end='')

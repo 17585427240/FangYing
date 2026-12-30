@@ -2,8 +2,8 @@
 Only the compressed files are written. The CRC uses Python's native zlib."""
 from pathlib import Path
 import sys,struct,zlib,time,shutil
-base=Path(__file__).resolve().parent/"v161"
-base.mkdir(exist_ok=True)
+base=Path(__file__).resolve().parents[1]/"outputs"/"tests"/"v161"
+base.mkdir(parents=True,exist_ok=True)
 unit=1<<20
 limit=256<<30
 fixed=bytes([0x55])*(16*unit)

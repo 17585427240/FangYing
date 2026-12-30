@@ -1,9 +1,9 @@
 'use strict';
 const fs=require('fs'),assert=require('assert/strict'),vm=require('vm');
-process.chdir(__dirname);
-const code=fs.readFileSync('nbt.js','utf8').replace('  class StatePages {','  globalThis.PagePool=PagePool; class StatePages {');
+const {source,wasm}=require('./paths.cjs');
+const code=fs.readFileSync(source('nbt'),'utf8').replace('  class StatePages {','  globalThis.PagePool=PagePool; class StatePages {');
 vm.runInThisContext(code);
-const codec=fs.readFileSync('page.wasm').toString('base64');
+const codec=wasm('page');
 let seed=417;
 const next=()=>seed=(Math.imul(seed,1664525)+1013904223)>>>0;
 for(const wasm of [true,false]){

@@ -1,4 +1,5 @@
 'use strict';
+const path=require('node:path'),{outputDir}=require('./paths.cjs');
 const fs=require('node:fs'),assert=require('node:assert/strict');
 const {open}=require('./engine162.cjs');
 (async()=>{
@@ -16,5 +17,5 @@ const {open}=require('./engine162.cjs');
    console.log('Total and visible',key,n,visible,skip);
    results[key]={n,visible,skip};
  }
- fs.writeFileSync('v162/checked-counts.json',JSON.stringify(results,null,2));
+ fs.writeFileSync(path.join(outputDir('v162'),'checked-counts.json'),JSON.stringify(results,null,2));
 })().catch(e=>{console.error(e);process.exitCode=1});

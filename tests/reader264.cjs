@@ -1,10 +1,11 @@
-// node --expose-gc work/reader264.cjs [--limits]
+// node --expose-gc tests/reader264.cjs [--limits]
 // Exercises the NBT reader independently, without creating large files on disk.
 const assert = require('node:assert/strict');
-const fs = require('node:fs'), path = require('node:path'), zlib = require('node:zlib');
-require('./nbt.js');
+const fs = require('node:fs'), zlib = require('node:zlib');
+const {source,sample}=require('./paths.cjs');
+require('../src/js/nbt.js');
 const read = readLitematic;
-const analyze = Function(fs.readFileSync(path.join(__dirname,'scene.js'),'utf8') + '\nreturn analyzeFile')();
+const analyze = Function(fs.readFileSync(source('scene'),'utf8') + '\nreturn analyzeFile')();
 const packed = {forcePacked:true};
 const cat = (...parts) => Buffer.concat(parts);
 const one = x => Buffer.from([x]);
@@ -49,7 +50,7 @@ async function same(buffer) {
   return normal;
 }
 async function verify(){
-  for(const buf of [Buffer.from(require('./example.json')[1],'base64'),fs.readFileSync(path.join(__dirname,'large-test.litematic'))]){
+  for(const buf of [Buffer.from(require('../assets/example.json')[1],'base64'),fs.readFileSync(process.env.FY_LARGE_TEST || sample('large-test'))]){
     const d=await same(buf);
     console.log('same:',d.blocks.length,d.entities.length,d.regions.length);
     if(d.blocks.length===269)assert.equal(d.blocks.filter(b=>b.nbt?.front_text).length,13);

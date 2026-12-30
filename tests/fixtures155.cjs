@@ -1,8 +1,8 @@
 'use strict';
 // Tiny, deterministic NBT fixtures. No game or external downloads required.
 const fs=require('node:fs'),path=require('node:path'),zlib=require('node:zlib');
-const out=path.join(__dirname,'display155');
-fs.mkdirSync(out,{recursive:true});
+const {outputDir}=require('./paths.cjs');
+const out=outputDir('display155');
 const cat=(...a)=>Buffer.concat(a),one=n=>Buffer.from([n]);
 const str=s=>{const b=Buffer.from(s);return cat(one(b.length>>8),one(b.length),b)};
 const int=n=>{const a=Buffer.alloc(4);a.writeInt32BE(n);return a};

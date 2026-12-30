@@ -1,6 +1,8 @@
-const sharp=require('sharp'),fs=require('node:fs'),path=require('node:path');
+const fs=require('node:fs'),path=require('node:path');
+const sharp=require(require.resolve('sharp',{paths:[__dirname,path.dirname(process.execPath)]}));
+const {outputDir}=require('./paths.cjs');
 async function read(name){
- const p=fs.readFileSync(path.join(__dirname,'v162',name+'.log'),'utf8').split('\n')[0].trim();
+ const p=fs.readFileSync(path.join(outputDir('v162'),name+'.log'),'utf8').split('\n')[0].trim();
  return sharp(path.join(p,'render-check.png')).removeAlpha().raw().toBuffer({resolveWithObject:true});
 }
 (async()=>{

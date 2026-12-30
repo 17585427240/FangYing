@@ -1,20 +1,20 @@
 'use strict';
 const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
-process.chdir(__dirname);
+const {source,wasm,library,sample}=require('./paths.cjs');
 for(const name of ['bulk','nbt','model','special','scene','voxel','display','displayRay','denseDisplay','sheet','overlap','grid','columns','large','resolution','tiles','render']){
- if(fs.existsSync(name+'.js'))vm.runInThisContext(fs.readFileSync(name+'.js','utf8'),{filename:name+'.js'});
+ vm.runInThisContext(fs.readFileSync(source(name),'utf8'),{filename:source(name)});
 }
-globalThis.fyPageCodec=fs.readFileSync('page.wasm').toString('base64');
-globalThis.fyVoxel=fs.readFileSync('voxel.wasm').toString('base64');
+globalThis.fyPageCodec=wasm('page');
+globalThis.fyVoxel=wasm('voxel');
 const opts={entities:true,displays:true,signal:true,ao:true,light:1,cut:null,region:-1,dual:false,zoom:1,pan:[[0,0],[0,0]],pitch:0};
 async function open(name){
- const timing={},f=await fs.openAsBlob('D:/QQ文件/'+name+'.litematic');
+ const timing={},f=await fs.openAsBlob(sample(name));
  const scanner={offer(){},async finish(parts){return parts.map(p=>{
    const stats=scanPackedPart({...p,brickBudget:process.env.COLD_GRID?0:24*1048576,wantRims:true});
    if(stats.brickData)voxelDictionaries.set(p.states,stats.brickData);
    return stats;
  })}};
- const [lib,d]=await Promise.all([openLibrary(fs.readFileSync('library.gz').toString('base64')),readLitematic(f,name,{timing,trackFile:true,forcePacked:true,scanner})]);
+ const [lib,d]=await Promise.all([openLibrary(library()),readLitematic(f,name,{timing,trackFile:true,forcePacked:true,scanner})]);
  console.log(name,d.blocks.length,d.entityCount,timing);
  return {lib,d,opts};
 }

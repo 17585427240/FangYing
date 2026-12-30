@@ -1,0 +1,8 @@
+# Local builds, verification files and tools
+/outputs/
+/client/sdk/
+/client/webview2.zip
+/client/FangYingTrial.exe
+/wasm-compiler/
+node_modules/
+__pycache__/

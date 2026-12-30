@@ -1,9 +1,9 @@
 'use strict';
 const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
 const fixtures=require('./fixtures155.cjs');
-process.chdir(__dirname);
+const {source,library,sample}=require('./paths.cjs');
 for(const name of ['nbt','model','special','scene','voxel','display','displayRay','large','tiles','render'])
-  vm.runInThisContext(fs.readFileSync(name+'.js','utf8'),{filename:name+'.js'});
+  vm.runInThisContext(fs.readFileSync(source(name),'utf8'),{filename:source(name)});
 const opts={entities:true,displays:true,signal:true,ao:true,light:1,cut:null,region:-1,dual:false,zoom:1,pan:[[0,0],[0,0]],pitch:0};
 const eq=(a,b,tol=1e-6)=>assert.ok(Math.abs(a-b)<tol,a+' vs '+b);
 const point=(a,b)=>a.forEach((v,i)=>eq(v,b[i]));
@@ -12,8 +12,8 @@ function pixel(scene,angle,pitch=0){
   paintRows(p,rgba,new Float32Array([-Infinity]),1,1,0,1);return [...rgba];
 }
 async function run(){
-  const lib=await openLibrary(fs.readFileSync('library.gz').toString('base64'));
-  const real=await readLitematic(fs.readFileSync('D:/QQ文件/blockscope-stress-max.litematic'));
+  const lib=await openLibrary(library());
+  const real=await readLitematic(fs.readFileSync(sample('blockscope-stress-max')));
   assert.deepEqual([real.volume,real.totalBlocks,real.blocks.length,real.displayCount,real.entities.length],[5120,260,260,120000,120000]);
   assert.ok(real.stats.displayMaterials.length===10&&real.stats.displayMaterials.every(o=>o.n===12000&&o.display));
   assert.equal(real.stats.materials.length,1);
