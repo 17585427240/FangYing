@@ -10,7 +10,7 @@ for(const el of all('button[title]'))if(!el.textContent.trim())el.setAttribute('
 const studioPrefs=studioSettings(),memoryManager=makeCacheManager();
 const meter=performanceMeter($);
 const fmt=v=>v.toLocaleString('en-US');
-const defaults=()=>({dual:true,dualWide:false,singleWide:true,yaw:45,pitch:35.26439,zoom:1,pan:[[0,0],[0,0]],pivots:null,keepFit:false,region:-1,cut:null,cutAxis:'y',cutMode:'below',light:1,bg:'#000000',signal:true,entities:true,displays:true,displayType:'',ao:true,info:true,hd:$('hdMode').value,boost:memoryManager.plan()});
+const defaults=()=>({dual:true,dualWide:false,singleWide:true,yaw:45,pitch:35.26439,zoom:1,pan:[[0,0],[0,0]],pivots:null,keepFit:false,region:-1,cut:null,cutAxis:'y',cutMode:'below',light:1,bg:'#000000',signal:true,entities:true,textDisplays:true,textBackground:true,displays:true,displayType:'',ao:true,info:true,hd:$('hdMode').value,boost:memoryManager.plan()});
 const makeMeta=(file,data,demo)=>({title:file.replace(/\.litematic$/i,'')||data.name,author:data.author,serial:demo?'1200':'', game:mcVersions[data.dataVersion]||''});
 let lib,source,fileInfo,analysis,scene,opt,outputWidth=4096,busy=true,frame=0,quietTimer,noticeTimer,previewReady=false,lastDrag;
 const nextFrame=()=>new Promise(resolve=>requestAnimationFrame(()=>setTimeout(resolve,0)));
@@ -58,13 +58,14 @@ function setInputs(){
   syncRegionPicker();
   $('displayType').value=opt.displayType;
   $('displayType').disabled=!opt.displays;
+  $('textBackground').disabled=opt.textDisplays===false;
   syncSection();
 
 
 
   syncZoom();
   $('info2').checked=opt.info;
-  for(const key of ['ao','entities','displays','signal','info'])$(key).checked=opt[key];
+  for(const key of ['ao','entities','textDisplays','textBackground','displays','signal','info'])$(key).checked=opt[key];
   let custom=true;
   for(const el of all('[data-bg]')){
     const on=el.dataset.bg===opt.bg;
@@ -85,6 +86,9 @@ function fillFileInfo(){
   resetRegionPicker();
   const stats=$('stats');stats.replaceChildren();
   const lines=[['Box',fmt(source.totalBlocks)+' 方块'],['Scaling',source.size.join(' × ')],['Layers',source.regions.length+' 个区域'],['FileBox',mcVersions[source.dataVersion]?'MC '+mcVersions[source.dataVersion]:'数据版本 '+source.dataVersion]];
+  $('textDisplayLine').hidden=!source.textCount;
+  $('textBackgroundLine').hidden=!source.textCount;
+  $('textDisplayTotal').textContent=source.textCount?fmt(source.textCount):'';
   $('displayLine').hidden=!source.displayCount;
   const selector=$('displayType'),types=analysis.displayMaterials||[];
   $('displayFilter').hidden=types.length<2;
@@ -97,13 +101,25 @@ function fillFileInfo(){
     }
     selector.append(menuItems);
   }
-  if(source.displayCount)lines.splice(1,0,['Boxes',fmt(source.displayCount)+' 展示实体']);
+  // Generators sometimes write the full region volume into TotalBlocks.
+  // Keep the original metadata for posters, and show the decoded non-air
+  // count separately so a million displays are never read as a million cubes.
+  const counted=source.blocks?.length;
+  const different=source.displayCount&&Number.isSafeInteger(counted)&&counted!==source.totalBlocks;
+  if(different)lines[0][1]=fmt(counted)+' 普通方块';
+  if(source.textCount)lines.splice(1,0,['Boxes',fmt(source.textCount)+' 文字展示']);
+  if(source.displayCount)lines.splice(1,0,['Boxes',fmt(source.displayCount)+' 方块展示']);
   for(const [i,text] of lines){
     const el=document.createElement('span');el.append(icon(i),text);stats.append(el);
   }
   const dl=$('details');dl.replaceChildren();
   const facts=[['内部名称',source.name],['创建时间',timeText(source.created)],['修改时间',timeText(source.modified)],['尺寸 X × Y × Z',source.size.join(' × ')],['方块数 / 体积',source.totalBlocks+' / '+source.volume],['子区域',source.regions.length],['实体',source.entityCount??source.entities.length],['Litematic 版本',source.version],['数据版本',source.dataVersion]];
+  if(source.textCount)facts.splice(7,0,['其中文字展示实体',fmt(source.textCount)]);
   if(source.displayCount)facts.splice(7,0,['其中方块展示实体',fmt(source.displayCount)]);
+  if(different){
+    facts[4]=['文件方块数 / 体积',fmt(source.totalBlocks)+' / '+fmt(source.volume)];
+    facts.splice(5,0,['实际普通方块',fmt(counted)]);
+  }
   if(source.nbtBytes){
     const size=b=>b>=2**30?(b/2**30).toFixed(2)+' GiB':b>=2**20?(b/2**20).toFixed(2)+' MiB':(b/1024).toFixed(1)+' KiB';
     facts.push(['文件大小',size(source.fileBytes)]);
@@ -120,8 +136,11 @@ function showSceneInfo(){
   const warnings=[];
   if(scene.missing.length)warnings.push('缺少模型或纹理，已用洋红色替代：'+scene.missing.join('、'));
   if(scene.skipped.length)warnings.push('已略过未支持的实体：'+scene.skipped.join('、'));
+  if(scene.simplified?.length)warnings.push(scene.simplified.join('。'));
   $('issues').textContent=warnings.join('。');$('issues').hidden=!warnings.length;
-  $('visible').textContent=fmt(scene.count)+' 方块'+(scene.displays?' · '+fmt(scene.displays)+' 展示实体':'')+(scene.entities?' · '+fmt(scene.entities)+' 矿车':'');
+  const ordinary=scene.entities-(scene.textCount||0);
+  $('visible').textContent=fmt(scene.count)+' 方块'+(scene.displays?' · '+fmt(scene.displays)+' 方块展示':'')+
+    (scene.textCount?' · '+fmt(scene.textCount)+' 文字展示':'')+(ordinary?' · '+fmt(ordinary)+' 普通实体':'');
   $('displayTotal').textContent=source.displayCount?fmt(source.displayCount):'';
   $('notice').hidden=!warnings.length;$('notice').lastElementChild.textContent='部分模型已简化';
   $('empty').hidden=!!scene.faceCount;
@@ -163,7 +182,7 @@ function updateScene(patch){
   pendingLayer=false;
   if(scene.large)return rebuildLarge(proposed);
   try{
-    const rebuild=!fullScene||['region','entities','displays','displayType','ao','signal'].some(k=>proposed[k]!==opt[k]);
+    const rebuild=!fullScene||['region','entities','textDisplays','textBackground','displays','displayType','ao','signal'].some(k=>proposed[k]!==opt[k]);
     const full=rebuild?makeScene(lib,source,{...proposed,cut:null}):fullScene;
     const result=proposed.cut==null||topSection(proposed)?sliceScene(full,proposed.cut):makeScene(lib,source,proposed);
     if(scene!==result)clearPreview();
@@ -191,7 +210,7 @@ function motionInputs(){
 }
 // Keep a pending settle separate from the next display frame. Pointer-up
 // can promote the final drag frame immediately, even between two RAF ticks.
-let settleMotion=null;
+let settleMotion=null,measuredStage=null;
 function refresh(fast=false,gesture=false){
   if(!opt||!previewReady||updatingTiles)return;
   const id=++previewID,drag=lastDrag;
@@ -203,7 +222,9 @@ function refresh(fast=false,gesture=false){
   frame=requestAnimationFrame(()=>{
     if(id!==previewID)return;
     if(gesture)motionInputs();
-    const layout=gesture&&viewLayout&&!restoringView?viewLayout:sizePreview();
+    const reuse=gesture&&viewLayout&&!restoringView;
+    if(!reuse)measuredStage=$('stage').getBoundingClientRect();
+    const layout=reuse?viewLayout:sizePreview(measuredStage);
     if(!layout)return;
     const draft=()=>{const t=performance.now();movingFrame(layout,drag);meter.frame(t)};
     if(fast){
@@ -227,11 +248,19 @@ function refresh(fast=false,gesture=false){
       if(early)requestDetail(id,layout);
       if(!window.__fyStable&&(meter.needsFrame||!scene.faceCount||(!lastDrag&&(!qualityCache.length||readyMesh===scene))))draft();
       if(!early)requestDetail(id,layout);
-      else if(!window.__fyStable&&(scene.draft?.overview||scene.draft?.column)&&!qualityCache.length)queueHardware(scene,0);
+      else if(!window.__fyStable&&(scene.draft?.overview||scene.draft?.column)&&!qualityCache.length)queueHardware(scene,350);
     }
   });
 }
-new ResizeObserver(()=>{if(opt)refresh()}).observe($('stage'));
+// A mode switch may change stage margins before the first frame. The
+// observer reports that same layout *after* requestAnimationFrame, when
+// cancelling the current job would throw away the first HD render.
+new ResizeObserver(([entry])=>{
+  if(!opt)return;
+  const {width,height}=entry.contentRect;
+  if(measuredStage&&Math.abs(width-measuredStage.width)<.01&&Math.abs(height-measuredStage.height)<.01)return;
+  refresh();
+}).observe($('stage'));
 function initialView(model){
   return model?.picture?{dual:false,singleWide:true,yaw:180,pitch:0}:{};
 }
@@ -264,13 +293,18 @@ async function acceptFile(file){
   clearTimeout(noticeTimer);$('toast').hidden=true;
   meter.startLoad();lock('正在读取投影…');
   try{
-    if((demo||file.size<=2*1048576)&&defaults().hd!=='cpu')outputQueue.warm();
+    if(demo&&defaults().hd!=='cpu')outputQueue.warm();
     // File reads and a dedicated renderer already yield to the UI. Only
     // the in-page fallback needs to wait for the loading sheet to paint.
     if(await reopenCurrent(file)||await memoryManager.recall(file))return;
     let nextSource,nextScene;
     if(!demo&&typeof Worker==='function'&&typeof OffscreenCanvas==='function'){
-      trial=renderQueue();
+      // Reuse the empty startup worker. Never replace a real file's live
+      // renderer until the replacement file has loaded successfully.
+      trial=(!scene||fileInfo?.demo&&!scene.large)&&outputQueue.idle?outputQueue:renderQueue();
+      // While borrowing the demo worker a resize must not enqueue the old
+      // demo mesh behind the incoming file and replace its packed model.
+      if(trial===outputQueue)previewReady=false;
       if(trial.active){
         $('cancelOpen').hidden=false;
         $('cancelOpen').onclick=()=>trial?.close();
@@ -286,6 +320,7 @@ async function acceptFile(file){
     const nextAnalysis=analyzeFile(nextSource);
     const settings={...defaults(),...makeMeta(name,nextSource,demo)};
     if(!nextScene){
+      if(!demo&&settings.hd!=='cpu')outputQueue.warm();
       lock('正在构建 '+fmt(nextSource.blocks.length)+' 个方块…');
       if(nextSource.blocks.length>3000)await nextFrame();
       nextScene=nextSource.packed?localLarge(nextSource,settings):makeScene(lib,nextSource,settings);
@@ -296,7 +331,8 @@ async function acceptFile(file){
     if(nextScene.large)nextScene.settings=snapshot(settings);
     const kept=memoryManager.park();
     clearPreview();clearTimeout(layerTimer);pendingLayer=false;lastDrag=null;
-    if(kept||nextScene.large||scene?.large||!outputQueue.active){
+    if(trial===outputQueue)trial=null;
+    else if(kept||nextScene.large||scene?.large||!outputQueue.active){
       if(!kept)outputQueue.close();
       outputQueue=nextScene.large&&!nextScene.local?trial:renderQueue();
       if(outputQueue===trial)trial=null;
@@ -304,12 +340,16 @@ async function acceptFile(file){
     fullScene=nextScene;source=nextSource;analysis=nextAnalysis;scene=nextScene;opt=settings;fileInfo={name,demo};
     window.__fyRenderer=window.__fyExport=null;
     fillFileInfo();tab('render');$('render').scrollTop=0;previewReady=true;meter.loaded();
-    refresh();if(!demo)message((scene.repeat?'已启用重复层加速，':scene.gridCount?'已启用体素追踪，':scene.large?'已启用分块渲染，':'已打开投影，')+'共 '+fmt(source.blocks.length)+' 个非空气方块'+(source.displayCount?'、'+fmt(source.displayCount)+' 个方块展示实体':''));
+    refresh();if(!demo)message((scene.repeat?'已启用重复层加速，':scene.gridCount?'已启用体素追踪，':scene.large?'已启用分块渲染，':'已打开投影，')+'共 '+fmt(source.blocks.length)+' 个非空气方块'+(source.displayCount?'、'+fmt(source.displayCount)+' 个方块展示实体':'')+(source.textCount?'、'+fmt(source.textCount)+' 个文字展示实体':''));
   }catch(e){
     meter.abortLoad();message(e.message||'读取投影失败，请确认文件是否完整。',e.message!=='已取消打开投影。');
     if(!source)$('fileName').textContent='请选择 .litematic 文件';
   }finally{
-    trial?.close();$('cancelOpen').hidden=true;$('cancelOpen').onclick=null;
+    if(trial===outputQueue){
+      trial.close();outputQueue=renderQueue();
+      if(scene){previewReady=true;refresh()}
+    }else trial?.close();
+    $('cancelOpen').hidden=true;$('cancelOpen').onclick=null;
     lock('');if(scene)showSceneInfo();if(pendingLayer)commitLayer();
   }
 }
@@ -438,7 +478,7 @@ for(const el of all('[data-bg]'))el.onclick=()=>{opt.bg=el.dataset.bg;refresh()}
 $('custom').oninput=e=>{opt.bg=e.target.value;refresh(true)};
 for(const el of all('[data-width]'))el.onclick=()=>{outputWidth=+el.dataset.width;refresh()};
 for(const id of ['info','info2'])$(id).onchange=()=>{opt.info=$(id).checked;refresh()};
-for(const id of ['signal','entities','displays','ao'])$(id).onchange=()=>updateScene({[id]:$(id).checked});
+for(const id of ['signal','entities','textDisplays','textBackground','displays','ao'])$(id).onchange=()=>updateScene({[id]:$(id).checked});
 for(const id of ['title','author','serial','game'])$(id).oninput=()=>{
   opt[id]=$(id).value.replace(/\r?\n/g,' ');refresh(true);
 };

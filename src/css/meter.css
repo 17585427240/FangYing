@@ -27,6 +27,10 @@
 .times b{display:block;color:var(--ink);font:600 15px/1.3 'Segoe UI',sans-serif;font-variant-numeric:tabular-nums;white-space:nowrap;margin-top:4px;letter-spacing:-.15px}
 .times #panelRender{color:var(--mint)}
 #hardware{margin-top:12px}
+.peakRow{display:flex;align-items:center;gap:10px;min-height:26px;margin-top:3px;color:#c7cfd5}
+.peakRow b{font-weight:600;color:#cebafa;font-variant-numeric:tabular-nums}
+#resetVramPeak{margin-left:auto;color:var(--mint);font-size:11px}
+#resetVramPeak:hover{text-decoration:underline}
 .hdSetting .select{width:61%}
 .cacheTitle{border-top:1px solid #34393e;margin-top:8px;padding-top:8px}
 #cacheTitle,#purgeMemory{color:var(--mint)}

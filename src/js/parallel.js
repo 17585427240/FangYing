@@ -133,15 +133,34 @@ function packMeshPart(tiles,refs,stats){
 }
 function meshLane(){
   let assets,settings;
+  const regionCache=new Map();
   self.onmessage=async e=>{
     try{
-      const {library,opts,parts}=e.data;
-      if(library){
-        assets=await openLibrary(library);
+      const {library,opts,parts,types}=e.data;
+      if(library||types){
+        if(types){
+          // Child lanes only need face masks, AO and blend flags. Full
+          // textures and vertex data stay with the renderer/collector.
+          const meshTypes=types.map(t=>{
+            if(!t)return null;
+            const {name,solid,flags}=t,faces=[];
+            for(let i=0;i<flags.length;i+=3)faces.push({mask:flags[i],shading:{mask:flags[i+1]},t:{blend:flags[i+2]}});
+            return {name,solid,faces};
+          });
+          assets={meshTypes};
+        }else assets=await openLibrary(library);
         settings=opts;
         self.postMessage({ready:true});return;
       }
       const started=performance.now();
+      for(let i=0;i<parts.length;i++){
+        const p=parts[i];
+        if(p.reuse){
+          const saved=regionCache.get(p.region);
+          if(!saved)throw Error('未找到分块缓存');
+          parts[i]={...saved,work:p.work};
+        }else if(p.remember)regionCache.set(p.region,p);
+      }
       hydratePages(parts,40);
       const build=mode=>makeLargeScene(assets,{packed:parts,entities:[]},settings,()=>{},112*1048576,mode);
       let packet;
@@ -183,17 +202,59 @@ function planMesh(data,opts,lanes){
   }
   return jobs.sort((a,b)=>b.cost-a.cost);
 }
-function meshInput(job){
+function meshCatalogue(lib,opts,jobs){
+  // The sign renderer depends on individual NBT entries. Keep its normal
+  // full-library path, as well as the fallback for very diverse palettes.
+  const regions=new Set();
+  let entries=0;
+  for(const job of jobs)for(const {r} of job.deps){
+    if(regions.has(r))continue;
+    entries+=r.palette.length;
+    if(r.tileMap?.size||entries>65536)return null;
+    regions.add(r);
+  }
+  const {base,skip}=makeScene(lib,{compilerOnly:true},opts);
+  const originals=[null],types=[null],palettes=new Map(),ids=new Map();
+  let faces=0;
+  for(const r of regions){
+    const slots=new Int32Array(r.palette.length);
+    for(let i=0;i<slots.length;i++){
+      const def=r.palette[i];
+      if(!def)continue;
+      if(skip.test(def.name)){slots[i]=-1;continue}
+      const shape=base(def);
+      let id=ids.get(shape);
+      if(!id){
+        faces+=shape.faces.length;
+        if(faces>32768||types.length>4096)return null;
+        const flags=new Uint32Array(shape.faces.length*3);
+        let k=0;
+        for(const f of shape.faces){
+          flags[k++]=f.mask;flags[k++]=f.shading?.mask||0;flags[k++]=+!!f.t.blend;
+        }
+        id=types.length;ids.set(shape,id);originals.push(def);
+        types.push({name:shape.name,solid:shape.solid,flags});
+      }
+      slots[i]=id;
+    }
+    palettes.set(r,slots);
+  }
+  return {palettes,types,originals};
+}
+function meshInput(job,lane,transfer,catalogue){
   const {start,end,q}=job;
   return job.deps.map(item=>{
     const {r,y,layer}=item;
-    const obj={...r,rims:undefined,rows:item===q?r.rows:null,work:item===q?[start,end]:null};
+    const work=item===q?[start,end]:null;
+    if(lane?.seen.has(r))return {reuse:true,region:r.region,work};
+    const obj={...r,rims:undefined,rows:item===q?r.rows:null,work};
+    if(catalogue)obj.palette=catalogue.palettes.get(r);
     if(item!==q&&r.rims){
       const face=item.x===q.x2?0:item.x2===q.x?1:item.z===q.z2?2:item.z2===q.z?3:-1;
       if(face>=0){
         const rim=r.rims[face];
         obj.rim={base:rim.base,codes:rim.codes,alongZ:face<2};
-        obj.palette=rim.keys.map(index=>r.palette[index]);
+        obj.palette=rim.keys.map(index=>obj.palette[index]);
         obj.states={};obj.tileMap=new Map();obj.uniform=obj.filled=null;
         return obj;
       }
@@ -203,6 +264,20 @@ function meshInput(job){
       const high=Math.max(0,end-y+1)*layer*r.bits;
       const first=Math.floor(low/8388608),last=Math.ceil(high/8388608);
       obj.states={byteLength:r.states.byteLength,start:first,pages:r.states.pages.slice(first,last)};
+    }else if(lane&&r.states instanceof DataView){
+      // A DataView can be a tiny slice of a much larger input page.
+      // Never clone or transfer its backing page. Retain the original
+      // region for retries, slicing and reopening the file.
+      const s=r.states;
+      if(s.buffer.byteLength>s.byteLength){
+        const bytes=s.buffer.slice(s.byteOffset,s.byteOffset+s.byteLength);
+        obj.states=new DataView(bytes);
+        transfer.push(bytes);
+      }
+      const cost=s.byteLength+(r.rows?.byteLength||0)+r.palette.length*192+1024;
+      if(!r.tileMap?.size&&cost<=lane.left&&lane.seen.size<256){
+        lane.left-=cost;lane.seen.add(r);obj.remember=true;obj.rows=r.rows;
+      }
     }
     return obj;
   });
@@ -246,6 +321,8 @@ async function buildParallel(lib,data,opts,progress,workerSource,library,profile
   const pool=[];
   try{
     url=URL.createObjectURL(new Blob([workerSource,'\n;(',meshLane.toString(),')();'],{type:'text/javascript'}));
+    const catalogue=meshCatalogue(lib,opts,jobs);
+    if(profile&&catalogue)profile.sharedTypes=catalogue.types.length-1;
     const collector=makeLargeScene(lib,data,opts,()=>{},cacheLimit,'collect');
     const total=jobs.reduce((a,v)=>a+v.cost,0);
     let done=0,index=0,merge=0,workerMs=0,sendMs=0,wasmJobs=0,last=-1;
@@ -253,6 +330,7 @@ async function buildParallel(lib,data,opts,progress,workerSource,library,profile
     await new Promise((resolve,reject)=>{
       for(let n=0;n<count;n++){
         const worker=new Worker(url);pool.push(worker);
+        const lane={seen:new Set(),left:(boost?12:4)*1048576};
         let current;
         worker.onmessageerror=worker.onerror=e=>{e.preventDefault?.();reject(Error(e.message||'无法使用并行处理'))};
         worker.onmessage=e=>{
@@ -264,11 +342,13 @@ async function buildParallel(lib,data,opts,progress,workerSource,library,profile
             if(index<jobs.length){
               current=jobs[index++];
               const start=performance.now();
-              worker.postMessage({parts:meshInput(current)});
+              const transfer=[],parts=meshInput(current,lane,transfer,catalogue);
+              worker.postMessage({parts},transfer);
               sendMs+=performance.now()-start;
             }else worker.terminate();
             if(completed){
               const t=performance.now();
+              if(catalogue)for(const ref of e.data.refs)ref.def=catalogue.originals[ref.def];
               collector.consume(e.data);merge+=performance.now()-t;workerMs+=e.data.duration;
               if(e.data.stats.fast)wasmJobs++;
               if(e.data.retry&&profile)profile.retry=e.data.retry;
@@ -279,7 +359,7 @@ async function buildParallel(lib,data,opts,progress,workerSource,library,profile
             }
           }catch(err){reject(err)}
         };
-        worker.postMessage({library,opts});
+        worker.postMessage(catalogue?{types:catalogue.types,opts}:{library,opts});
       }
     });
     if(profile)Object.assign(profile,{workers:count,jobs:jobs.length,merge,workerMs,sendMs,wasmJobs});

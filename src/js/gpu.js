@@ -98,6 +98,7 @@ globalThis.makeGpuPreview=function(){
       '  vec2 k=vec2(gl_VertexID&1,gl_VertexID>>1);',
       '  vec3 p=placement.xyz+o.xyz+a.xyz*k.x+b.xyz*k.y;',
       '  gl_Position=vec4(dot(hor.xyz,p)+hor.w,dot(ver.xyz,p)+ver.w,dot(nearAxis,p),1.);',
+      '  if(uvAxis.w>.5)gl_Position.z=-.999999;',
       '  uv=vec2(o.w,a.w)+vec2(b.w,uvAxis.x)*k.x+uvAxis.yz*k.y;',
       '  box=recordAt(f+4);color=recordAt(f+5);relative=k;shadow=corners;',
       '}'
@@ -155,6 +156,7 @@ globalThis.makeGpuPreview=function(){
   // Place axis-aligned surfaces in separate instance ranges. Each view needs
   // at most three of the six axial ranges, plus arbitrarily tilted geometry.
   function group(f){
+    if(f.textDisplay||f.billboard)return f.t.blend?13:6;
     const n=f.n;
     let k=6;
     for(let i=0;i<3;i++)if(Math.abs(n[i])>.99999999){k=i*2+(n[i]>0?1:0);break}
@@ -162,6 +164,9 @@ globalThis.makeGpuPreview=function(){
   }
   // Keep the compiled program for subsequent files, but release allocations
   // from the last scene even if the new scene has to use the software path.
+  function releaseSurface(){
+    if(!dead&&canvas.width*canvas.height>1)canvas.width=canvas.height=1;
+  }
   function clear(){
     live=null;
     if(!dead&&!gl.isContextLost()){
@@ -173,7 +178,10 @@ globalThis.makeGpuPreview=function(){
   }
   function prepare(scene){
     if(dead||gl.isContextLost())return false;
-    if(live?.scene===scene&&live.near===scene?.overview?.near)return true;
+    if(live?.scene===scene){
+      if(live.level)live.near=scene.overview.near;
+      return true;
+    }
     live=null;
     if(scene?.column){
       bindProgram(2);clear();
@@ -195,16 +203,11 @@ globalThis.makeGpuPreview=function(){
       const {high:level,near}=scene.overview;
       clear();
       const base=level.shell?.faces||level.points;
-      if(near){
-        gl.bufferData(gl.ARRAY_BUFFER,base.byteLength+near.faces.byteLength,gl.STATIC_DRAW);
-        gl.bufferSubData(gl.ARRAY_BUFFER,0,base);
-        gl.bufferSubData(gl.ARRAY_BUFFER,base.byteLength,near.faces);
-        if(gl.getError()!==gl.NO_ERROR){
-          delete scene.overview.near;return prepare(scene);
-        }
-      }else gl.bufferData(gl.ARRAY_BUFFER,base,gl.STATIC_DRAW);
+      // The two levels never contribute to the same frame. Keep a single
+      // vertex stream on the device, switching only at the zoom threshold.
+      gl.bufferData(gl.ARRAY_BUFFER,base,gl.STATIC_DRAW);
       if(gl.getError()!==gl.NO_ERROR)return clear();
-      live={scene,level,near,baseSize:base.byteLength,span:level.w+level.d+level.h+3};
+      live={scene,level,near,base,uploaded:base,span:level.w+level.d+level.h+3};
       return true;
     }
     if(!scene?.faceCount||scene.faceCount>3000000||scene.kinds.length>90000)return clear();
@@ -238,13 +241,15 @@ globalThis.makeGpuPreview=function(){
       for(const [t,[x,y]] of tiles)for(let i=0;i<t.h;i++){
         tex.set(t.rgba.subarray(i*t.w*4,(i+1)*t.w*4),((y+i)*side+x)*4);
       }
+      const labels=[];
       for(const [f,d] of ids){
         const i=d.id*24;
         shapes.set(f.o,i);shapes[i+3]=f.u;
         shapes.set(f.a,i+4);shapes[i+7]=f.v;
         shapes.set(f.b,i+8);shapes[i+11]=f.du;
         shapes[i+12]=f.dv;shapes[i+13]=f.eu;shapes[i+14]=f.ev;
-        shapes.set(tiles.get(f.t),i+16);
+        shapes.set(tiles.get(f.t),i+16);shapes[i+15]=f.seeThrough?1:0;
+        if(f.textDisplay||f.billboard)labels.push({f,i,box:tiles.get(f.t)});
         for(let j=0;j<3;j++)shapes[i+20+j]=f.light*f.tint[j];
         shapes[i+23]=f.t.blend?1:0;
       }
@@ -267,15 +272,42 @@ globalThis.makeGpuPreview=function(){
           }else bytes[idx]=bytes[idx+1]=bytes[idx+2]=bytes[idx+3]=255;
         }
       }
+      span+=scene.textRadius||0;
       if(span>45000)return clear();
       gl.bufferData(gl.ARRAY_BUFFER,positions,gl.STATIC_DRAW);
       upload(0,atlas,side,height,tex);
       upload(1,geometry,rowSize,shapeHeight,shapes);
       if(gl.getError()!==gl.NO_ERROR){dispose();return false}
-      live={scene,starts,counts,span,cameras:[],bounds:new Float64Array(scene.kinds.length*4),
+      // Retain only the rows containing labels. Six texels per face means
+      // an individual record may straddle the end of a geometry row.
+      const lines=[];
+      for(const e of labels){
+        const row=Math.floor(e.i/(4*rowSize)),end=Math.ceil((e.i+24)/(4*rowSize));
+        let range=lines[lines.length-1];
+        if(!range||row>range.end)lines.push(range={row,end});
+        else range.end=Math.max(range.end,end);
+        e.line=range;e.offset=e.i-range.row*4*rowSize;
+      }
+      for(const r of lines)r.buf=shapes.slice(r.row*4*rowSize,r.end*4*rowSize);
+      live={scene,starts,counts,span,labels,lines,cameras:[],bounds:new Float64Array(scene.kinds.length*4),
         groups:boundsGroups(scene),activeKinds:uses};
       return true;
     }catch(e){dispose();return false}
+  }
+  function updateLabels(angle,pitch){
+    if(!live.labels.length||live.yaw===angle&&live.pitch===pitch)return;
+    for(const {f,line,offset:i,box} of live.labels){
+      const q=orientTextFace(f,angle,pitch,true),s=line.buf;
+      s.set(q.o,i);s.set(q.a,i+4);s.set(q.b,i+8);s[i+3]=q.u;s[i+11]=q.du;
+      if(f.textRun){
+        gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,atlas);
+        gl.texSubImage2D(gl.TEXTURE_2D,0,box[0],box[1],box[2],box[3],gl.RGBA,gl.UNSIGNED_BYTE,
+          new Uint8Array(q.t.rgba.buffer,q.t.rgba.byteOffset,q.t.rgba.byteLength));
+      }
+    }
+    gl.activeTexture(gl.TEXTURE1);gl.bindTexture(gl.TEXTURE_2D,geometry);
+    for(const r of live.lines)gl.texSubImage2D(gl.TEXTURE_2D,0,0,r.row,rowSize,r.end-r.row,gl.RGBA,gl.FLOAT,r.buf);
+    live.yaw=angle;live.pitch=pitch;
   }
   // NBT placements arrive in horizontal runs. Bound short consecutive
   // runs once so interior placements need no per-frame projection.
@@ -311,7 +343,7 @@ globalThis.makeGpuPreview=function(){
       const faces=scene.kinds[i].faces;
       let l=Infinity,r=-Infinity,t=Infinity,b=-Infinity;
       for(let z=0;z<faces.length;z++){
-        const f=faces[z],n=f.n;
+        const raw=faces[z],f=raw.textDisplay||raw.billboard?orientTextFace(raw,angle,pitch,true):raw,n=f.n;
         if(n[0]*nx+n[1]*ny+n[2]*nz<1e-8)continue;
         const o=f.o,A=f.a,B=f.b;
         const x=o[0]*rx+o[2]*rz,y=o[0]*dx+o[1]*dy+o[2]*dz;
@@ -399,9 +431,17 @@ globalThis.makeGpuPreview=function(){
   function paint(scene,opts,width,top){
     if(dead||!live||live.scene!==scene||gl.isContextLost()||width>(opts.boost?6144:4096)||top>(opts.boost?6144:4096)||!width||!top)return false;
     try{
-      if(canvas.width!==width)canvas.width=width;
-      if(canvas.height!==top)canvas.height=top;
-      if(gl.drawingBufferWidth!==width||gl.drawingBufferHeight!==top)return false;
+      // Draw into the top-left rectangle of the existing surface. Small
+      // changes of zoom and aspect must not reallocate the depth buffer.
+      if(canvas.width<width||canvas.height<top||canvas.width*canvas.height>width*top*5){
+        // Shrink a dimension first to avoid allocating the cross-product
+        // of the old height and new width on a change of orientation.
+        if(canvas.height>top)canvas.height=top;
+        if(canvas.width!==width)canvas.width=width;
+        if(canvas.height!==top)canvas.height=top;
+      }
+      if(gl.drawingBufferWidth!==canvas.width||gl.drawingBufferHeight!==canvas.height)return false;
+      const originY=canvas.height-top;
       gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
       gl.uniform1f(U.exposure,opts.light);
       const total=opts.dual?2:1,w=width/total,{span,starts,counts}=live;
@@ -411,7 +451,7 @@ globalThis.makeGpuPreview=function(){
         for(let v=0;v<total;v++){
           const m=columnCamera(c,opts,v,w,top);
           const sx=2*m.scale/w,sy=-2*m.scale/top;
-          gl.viewport(w*v,0,w,top);
+          gl.viewport(w*v,originY,w,top);
           gl.uniform4f(U.hor,m.rx*sx,0,m.rz*sx,2*m.tx/w-1);
           gl.uniform4f(U.ver,m.dx*sy,m.dy*sy,m.dz*sy,1-2*m.ty/top);
           gl.uniform3f(U.nearAxis,-m.nx/span,-m.ny/span,-m.nz/span);
@@ -443,7 +483,19 @@ globalThis.makeGpuPreview=function(){
         return true;
       }
       if(live.level){
-        const level=live.level,near=opts.boost&&opts.zoom>=2&&live.near;
+        const level=live.level;
+        let near=opts.boost&&opts.zoom>=2&&live.near;
+        const stream=near?near.faces:live.base;
+        if(live.uploaded!==stream){
+          gl.bufferData(gl.ARRAY_BUFFER,stream,gl.STATIC_DRAW);
+          if(gl.getError()!==gl.NO_ERROR){
+            if(!near)return clear();
+            delete scene.overview.near;near=live.near=null;
+            gl.bufferData(gl.ARRAY_BUFFER,live.base,gl.STATIC_DRAW);
+            if(gl.getError()!==gl.NO_ERROR)return clear();
+          }
+          live.uploaded=near?near.faces:live.base;
+        }
         gl.uniform1i(U.fineGrid,near?1:0);
         gl.disable(gl.CULL_FACE);gl.disable(gl.BLEND);
         gl.vertexAttribIPointer(0,1,gl.UNSIGNED_INT,8,0);
@@ -452,7 +504,7 @@ globalThis.makeGpuPreview=function(){
           const m=overviewCamera(level,opts,v,w,top);
           if(!m)continue;
           const sx=2*m.scale/w,sy=-2*m.scale/top;
-          gl.viewport(w*v,0,w,top);
+          gl.viewport(w*v,originY,w,top);
           gl.uniform4f(U.hor,m.rx*sx,0,m.rz*sx,2*m.tx/w-1);
           gl.uniform4f(U.ver,m.dx*sy,m.dy*sy,m.dz*sy,1-2*m.ty/top);
           gl.uniform3f(U.nearAxis,-m.nx/span,-m.ny/span,-m.nz/span);
@@ -466,7 +518,7 @@ globalThis.makeGpuPreview=function(){
                 const px=box.x*m.rx+box.z*m.rz,py=box.x*m.dx+box.y*m.dy+box.z*m.dz;
                 if(Math.abs(px-cx)>w*.5/m.scale+Math.abs(m.rx)*box.sx+Math.abs(m.rz)*box.sz+.01||
                   Math.abs(py-cy)>top*.5/m.scale+Math.abs(m.dx)*box.sx+Math.abs(m.dy)*box.sy+Math.abs(m.dz)*box.sz+.01)continue;
-                const offset=live.baseSize+box.at*8;
+                const offset=box.at*8;
                 gl.vertexAttribIPointer(0,1,gl.UNSIGNED_INT,8,offset);
                 gl.vertexAttribPointer(1,4,gl.UNSIGNED_BYTE,true,8,offset+4);
                 gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,box.count);
@@ -489,12 +541,13 @@ globalThis.makeGpuPreview=function(){
       }
       for(let v=0;v<total;v++){
         const m=camera(scene,v,opts.yaw+180*v,opts.pitch);
+        updateLabels(opts.yaw+180*v,opts.pitch);
         if(!Number.isFinite(m.left))continue;
         const vw=Math.round(w*(opts.visibleArea?.[0]||1)),vh=Math.round(top*(opts.visibleArea?.[1]||1));
         const orbit=orbitPlacement(opts,v,m,scene.mid,vw,vh);
         const scale=orbit?.scale??Math.min(vw/Math.max(.01,m.right-m.left),vh/Math.max(.01,m.bottom-m.top))*(usesStage(opts) ? .965 : .9)*opts.zoom;
         const shift=opts.pan[v],sx=scale/w,sy=scale/top;
-        gl.viewport(w*v,0,w,top);
+        gl.viewport(w*v,originY,w,top);
         gl.uniform4f(U.hor,2*sx*m.rx,0,2*sx*m.rz,2*shift[0]*vw/w-(orbit?2*orbit.u:m.left+m.right)*sx);
         gl.uniform4f(U.ver,-2*sy*m.dx,-2*sy*m.dy,-2*sy*m.dz,-2*shift[1]*vh/top+(orbit?2*orbit.v:m.top+m.bottom)*sy);
         gl.uniform3f(U.nearAxis,-m.n[0]/span,-m.n[1]/span,-m.n[2]/span);
@@ -511,7 +564,7 @@ globalThis.makeGpuPreview=function(){
       return true;
     }catch(e){dispose();return false}
   }
-  return {prepare,draw,clear,dispose};
+  return {prepare,draw,clear,dispose,releaseSurface};
 };
 // Interactive close-ups use the same illuminated unit planes as the
 // stationary compute pass. Follow only the first few cells during rotation.

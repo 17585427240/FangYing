@@ -311,10 +311,13 @@ function regionLookup(items){
 }
 // Huge files stay bit-packed. A 32³ tile plus a one-block border is the
 // only unpacked neighbourhood. Overlaps use the last non-air placement.
+function tileRuns(tile,scratch){
+  return tile.mesh||(tile.runPage?readRunTile(tile.runPage,scratch):null);
+}
 function makeLargeScene(lib,data,options,progress=()=>{},cacheLimit=768*1048576,mode='direct'){
   const shard=mode==='part'||mode==='partJS',collector=mode==='collect';
   const refs=[];
-  const {base,variantFor,bake,specials,kinds,skip,missing,skipped}=makeScene(lib,{compilerOnly:true},options);
+  const {base,variantFor,entityVariant,kinds,skip,missing,skipped,simplified}=makeScene(lib,{compilerOnly:true,dataVersion:data.dataVersion,entities:data.entities,textCount:data.textCount},options);
   const T=32,D=T+2,P=D*D;
   const families=new Map();
   let packedPart=null,bitBase=null;
@@ -346,9 +349,10 @@ function makeLargeScene(lib,data,options,progress=()=>{},cacheLimit=768*1048576,
   const runPos=new Uint16Array(T**3),runLength=new Uint8Array(T**3),runIds=new Uint32Array(T**3),runAO=new Uint32Array(T**3);
   // A decoded run buffer is reused for an opaque pass. The translucent
   // merge can hold several tiles at once so it requests an independent copy.
+  const runScratch={};
   function getTile(t,retain=false){
-    if(!t.mesh)return buildTile(t,false);
-    const b=t.mesh;
+    const b=tileRuns(t,retain&&!t.runPage?.span?null:runScratch);
+    if(!b)return buildTile(t,false);
     if(!b.lengths)return b;
     const p=retain?new Uint16Array(b.used):pos;
     const shape=retain?new Uint32Array(b.used):ids;
@@ -375,7 +379,7 @@ function makeLargeScene(lib,data,options,progress=()=>{},cacheLimit=768*1048576,
   let count=0,entities=0,instances=0,faceCount=0,nonGeometry=0,cacheBytes=0,streamed=0;
   let lx=Infinity,ly=Infinity,lz=Infinity,hx=-Infinity,hy=-Infinity,hz=-Infinity;
   function type(def){
-    const r=base(def);
+    const r=lib.meshTypes?lib.meshTypes[def]:base(def);
     if(shapes.has(r))return shapes.get(r);
     r.cull=r.faces.reduce((a,f)=>a|f.mask,0);
     r.self=/glass|ice|slime_block|honey_block|nether_portal/.test(r.name);
@@ -402,6 +406,7 @@ function makeLargeScene(lib,data,options,progress=()=>{},cacheLimit=768*1048576,
   function resolve(r,index){
     const def=r.palette[index];
     if(!def)return EMPTY;
+    if(lib.meshTypes)return def<0?INVISIBLE:type(def);
     if(skip.test(def.name))return INVISIBLE;
     if(def.name.endsWith('_sign')&&r.tileMap.size)return SIGN;
     return type(def);
@@ -630,8 +635,15 @@ function makeLargeScene(lib,data,options,progress=()=>{},cacheLimit=768*1048576,
   const complex=shared||regions.some(r=>r.palette.length>4096);
   const surfaceRegions=!shard&&options.cut!=null?regions.map(r=>({...r,x:Math.max(r.x,clip.x0),z:Math.max(r.z,clip.z0),
     x2:Math.min(r.x2,clip.x1),z2:Math.min(r.z2,clip.z1)})):regions;
-  const overview=!shard&&makeOverview(surfaceRegions,complex);
-  const cap=120000,xyz=new Float64Array(3*cap),draftIds=new Uint32Array(cap),draftAO=new Uint32Array(cap);
+  // A mixed block/entity scene has no terrain-only overview. When the
+  // entire scene fits, preserve every placement (including off-grid XYZ)
+  // so WebGL can draw an exact preview instead of an enlarged sample.
+  const mixedSize=(data.blocks?.length||0)+(data.entityCount??data.entities.length);
+  const textHeavy=!shard&&mixedSize<=350000&&regions.some(r=>r.tileMap?.size>=256);
+  const exactMixed=!shard&&(textHeavy||data.entityCount||data.entities.length)&&mixedSize<=350000;
+  const cap=exactMixed?Math.max(120000,mixedSize):120000;
+  const overview=!shard&&!(exactMixed&&!complex)&&makeOverview(surfaceRegions,complex);
+  const xyz=new Float64Array(3*cap),draftIds=new Uint32Array(cap),draftAO=new Uint32Array(cap);
   let seed=18708431,pick=0,weight=1;
   function random(){
     seed=(Math.imul(seed,1664525)+1013904223)>>>0;
@@ -769,39 +781,40 @@ function makeLargeScene(lib,data,options,progress=()=>{},cacheLimit=768*1048576,
     batch.xyz.set([x,y,z],3*batch.used);batch.ids[batch.used++]=variant.id;
     faceCount+=variant.faces.length;
   }
-  if(options.entities){
-    const models=new Map();
+  let textCount=0,textRadius=0;
+  if(options.entities||options.textDisplays){
     for(const e of data.entities){
+      if(e.name==='minecraft:text_display'?options.textDisplays===false:!options.entities)continue;
       if(e.name==='minecraft:block_display')continue;
       if((options.region>=0&&e.region!==options.region)||!sectionIncludes(options,e)||!Number.isFinite(e.x+e.y+e.z)||Math.max(Math.abs(e.x),Math.abs(e.y),Math.abs(e.z))>1e9)continue;
-      const x=Math.floor(e.x),y=Math.floor(e.y),z=Math.floor(e.z);
-      let rail=blockAt(x,y,z);
-      if(!rail?.name.endsWith('rail'))rail=blockAt(x,y-1,z);
-      const key=JSON.stringify([e.name,e.nbt?.Rotation,rail?.props?.shape]);
-      let variant=models.get(key);
-      if(!variant){
-        const fs=specials.entity(e,rail);
-        if(!fs?.length){skipped.add(e.name);continue}
-        variant=variantFor({faces:fs.map(f=>bake(f))},0);
-        models.set(key,variant);
+      const variant=entityVariant(e,blockAt);
+      if(!variant)continue;
+      if(!count){
+        lx=Math.min(lx,e.x);ly=Math.min(ly,e.y);lz=Math.min(lz,e.z);
+        hx=Math.max(hx,e.x);hy=Math.max(hy,e.y);hz=Math.max(hz,e.z);
       }
       place(e.x,e.y,e.z,variant);entities++;
+      if(variant.textDisplay)textCount++;
     }
+  }
+  if(textCount)for(let i=firstEntityTile;i<tiles.length;i++){
+    const {removed,radius}=compactTextBatch(tiles[i].mesh,kinds);
+    textRadius=Math.max(textRadius,radius);faceCount-=removed;
   }
   const display=data.displayCount&&options.displays!==false?
     compileDisplays(data,options,base,variantFor,skip,skipped,place):null;
   const displays=display?.count||0;
   for(let i=firstEntityTile;i<tiles.length;i++)sample(tiles[i],tiles[i].mesh);
-  const mid=count?[(lx+hx)*.5,(ly+hy)*.5,(lz+hz)*.5]:
+  const mid=count||entities?[(lx+hx)*.5,(ly+hy)*.5,(lz+hz)*.5]:
     displays?display.lo.map((v,i)=>(v+display.hi[i])*.5):[0,0,0];
   const displayRadius=displays?8+mid.reduce((n,v,i)=>n+Math.max(Math.abs(display.lo[i]-v),Math.abs(display.hi[i]-v)),0):0;
   const stack=display?.stack?buildDisplayStack(display.stack,mid):null;
   const dense=display?.dense?.build(mid,{tiles,kinds,lib,count,instances,entities});
-  const facts={mid,instances,faceCount,count,entities,displays,displayRadius,nonGeometry,missing:[...missing],skipped:[...skipped],cacheBytes,streamed,tileCount:tiles.length,kernelTiles};
+  const facts={mid,instances,faceCount,count,entities,hasFacing:!!display?.hasFacing,textCount,textRadius,displays,displayRadius,nonGeometry,missing:[...missing],skipped:[...skipped],simplified:[...simplified],cacheBytes,streamed,tileCount:tiles.length,kernelTiles};
   const used=dense?.includesTiles?0:Math.min(instances,cap);
   // Send exactly one interaction representation. Structured-cloning the
   // unused graph of a 20k-state palette can cost more than the entire mesh.
-  const draft={kinds:[],mid,batches:[],instances:0,faceCount:0,grow:Math.min(6,Math.pow(Math.max(1,instances/cap),.37))};
+  const draft={kinds:[],textCount,textRadius,mid,batches:[],instances:0,faceCount:0,grow:Math.min(6,Math.pow(Math.max(1,instances/cap),.37))};
   if(overview&&!entities&&!displays&&(instances>cap||complex))draft.overview=overview.finish(original);
   if(!draft.overview&&used){
     // A full shell and a random sample are mutually exclusive. Visit the
@@ -812,13 +825,18 @@ function makeLargeScene(lib,data,options,progress=()=>{},cacheLimit=768*1048576,
       if(instances!==facts.instances)throw Error('预览采样与方块数量不符');
     }
     const remap=new Map(),mapped=new Uint32Array(used);
+    // Multiple NBT messages share the board and many of their projected
+    // line quads. Bound both the reference list and the actual clone cost.
+    const sharedSigns=textHeavy&&instances<=cap&&faceCount<=2500000?new Set():null;
     let cost=0;
     for(let i=0;i<used;i++){
       const id=draftIds[i],fs=(instances>cap&&original[id])||kinds[id].faces;
       let n=remap.get(fs);
       if(n==null){
         cost+=fs.length;
-        if((cost>32000||remap.size>=4096)&&typeof textureMean==='function'){
+        if(sharedSigns)for(const f of fs)sharedSigns.add(f);
+        const tooMany=sharedSigns?(cost>300000||sharedSigns.size>64000||remap.size>=20000):(cost>32000||remap.size>=4096);
+        if(tooMany&&typeof textureMean==='function'){
           draft.overview=sparseDraft(xyz,draftIds,kinds,used);
           draft.kinds.length=0;draft.faceCount=0;break;
         }

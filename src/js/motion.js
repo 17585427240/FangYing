@@ -9,7 +9,7 @@ function motionPlan(layout,opts,model,hardware){
   const fraction=opts.pivots?.some(Boolean)?1:Math.min(1,opts.zoom*fit);
   const w=Math.min(sw,Math.ceil(sw*fraction)+4),h=Math.min(top,Math.ceil(top*fraction)+4);
   const tiny=model.faceCount<14000;
-  const pixels=hardware?(opts.boost?.motion*1e6||5600000):tiny?900000:model.instances>150000?420000:670000;
+  const pixels=hardware?(opts.boost?.motion*1e6||2600000):tiny?900000:model.instances>150000?420000:670000;
   const side=hardware?(opts.boost?6144:4096):tiny?1500:1152;
   const samples=Math.min(hardware||tiny?2:1.5,side/(w*cols),side/h,Math.sqrt(pixels/(w*h*cols)));
   const rw=Math.max(1,Math.floor(w*samples)),rh=Math.max(1,Math.floor(h*samples));
@@ -34,13 +34,13 @@ function draftCamera(data,angle,pitch,view){
   const cameras=data.cameras||(data.cameras=[]);
   let cam=cameras[view];
   if(cam&&cam.pitch===pitch&&cam.angle===angle)return cam;
-  const geo=viewGeometry({kinds:data.kinds,batches:[],mid:data.mid},angle,pitch,0);
+  const geo=viewGeometry({kinds:data.kinds,batches:[],mid:data.mid,preview:true},angle,pitch,0);
   const yaw=angle*Math.PI/180,el=pitch*Math.PI/180;
   const s=Math.sin(yaw),c=Math.cos(yaw),h=Math.sin(el),k=Math.cos(el);
   const rx=-c,rz=s,dx=-s*h,dy=-k,dz=-c*h,nx=-s*k,ny=h,nz=-c*k;
   const [cx,cy,cz]=data.mid;
   const buffers=cam?.buffers||[],groups=[];
-  let blockCount=0,entityCount=0;
+  let blockCount=0,entityCount=0,textCount=0;
   let left=Infinity,right=-Infinity,top=Infinity,bottom=-Infinity;
   for(let bi=0;bi<data.batches.length;bi++){
     const b=data.batches[bi],xyz=b.xyz,ids=b.ids;
@@ -54,28 +54,29 @@ function draftCamera(data,angle,pitch,view){
       group.loX=Math.min(group.loX,u+t.minX);group.hiX=Math.max(group.hiX,u+t.maxX);
       group.loY=Math.min(group.loY,v+t.minY);group.hiY=Math.max(group.hiY,v+t.maxY);
     }
-    if(b.entity)entityCount+=b.used;else blockCount+=b.used;
+    if(b.entity){entityCount+=b.used+(b.extra||0);textCount+=b.textCount||0}else blockCount+=b.used;
     groups.push(group);
     left=Math.min(left,group.loX);right=Math.max(right,group.hiX);
     top=Math.min(top,group.loY);bottom=Math.max(bottom,group.hiY);
   }
-  return cameras[view]={buffers,groups,angle,pitch,rx,rz,dx,dy,dz,templates:geo.templates,left,right,top,bottom,blockCount,entityCount,stamps:cam?.stamps||[],grow:data.grow||1};
+  return cameras[view]={buffers,groups,angle,pitch,rx,rz,dx,dy,dz,templates:geo.templates,left,right,top,bottom,blockCount,entityCount,textCount,stamps:cam?.stamps||[],grow:data.grow||1};
 }
 function draftBounds(cam,cut){
   if(cut==null)return cam;
   if(cam.slice?.cut===cut)return cam.slice;
-  let left=Infinity,right=-Infinity,top=Infinity,bottom=-Infinity,blockCount=0,entityCount=0;
+  let left=Infinity,right=-Infinity,top=Infinity,bottom=-Infinity,blockCount=0,entityCount=0,textCount=0;
   for(const group of cam.groups){
     const {b,p}=group;
     if(b.lo>=cut+1)continue;
     if(b.hi<cut+1){
       left=Math.min(left,group.loX);right=Math.max(right,group.hiX);
       top=Math.min(top,group.loY);bottom=Math.max(bottom,group.hiY);
-      if(b.entity)entityCount+=b.used;else blockCount+=b.used;
+      if(b.entity){entityCount+=b.used+(b.extra||0);textCount+=b.textCount||0}else blockCount+=b.used;
     }else{
       let n=0;
       for(let i=0,j=0;i<b.used;i++,j+=3){
         if(b.xyz[j+1]>=cut+1)continue;
+        if(b.texts?.[i]){n+=b.texts[i]-1;textCount+=b.texts[i]}
         const t=cam.templates[b.ids[i]];
         left=Math.min(left,p[j]+t.minX);right=Math.max(right,p[j]+t.maxX);
         top=Math.min(top,p[j+1]+t.minY);bottom=Math.max(bottom,p[j+1]+t.maxY);n++;
@@ -83,7 +84,7 @@ function draftBounds(cam,cut){
       if(b.entity)entityCount+=n;else blockCount+=n;
     }
   }
-  return cam.slice={cut,left,right,top,bottom,blockCount,entityCount};
+  return cam.slice={cut,left,right,top,bottom,blockCount,entityCount,textCount};
 }
 function makeStamp(cam,id,scale,light){
   const shape=cam.templates[id];
@@ -136,7 +137,11 @@ function draftView(ctx,data,opts,view,start,w,h){
     for(let i=0,j=0;i<b.used;i++,j+=3){
       if(partial&&b.xyz[j+1]>=clip)continue;
       const id=b.ids[i],x=p[j]*scale+tx,y=p[j+1]*scale+ty;
-      if(x< -scale*3||x>w+scale*3||y< -scale*3||y>h+scale*3)continue;
+      if(x< -scale*3||x>w+scale*3||y< -scale*3||y>h+scale*3){
+        const t=cam.templates[id];
+        const extended=(data.textCount&&t.trans[0]?.f.textDisplay)||t.opaque[0]?.f.billboard||t.trans[0]?.f.billboard;
+        if(!extended||x+t.maxX*scale<0||x+t.minX*scale>w||y+t.maxY*scale<0||y+t.minY*scale>h)continue;
+      }
       let st=stamps[id];
       if(st===undefined){
         const t=cam.templates[id];
@@ -250,5 +255,5 @@ function quickModel(canvas,scene,opts,w,h,forceDraft){
   const shown=scene.draft||(forceDraft&&topSection(opts)?sliceScene(fullScene,opts.cut):scene);
   paintView(ctx,shown,opts,opts.yaw,0,width,h,1,0);
   if(opts.dual)paintView(ctx,shown,opts,opts.yaw+180,width,width,h,1,1);
-  return {blockCount:shown.count,entityCount:shown.entities};
+  return {blockCount:shown.count,entityCount:shown.entities,textCount:shown.textCount};
 }

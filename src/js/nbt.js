@@ -214,7 +214,7 @@
     }
     return true;
   };
-  async function parseInput(input, progress, onRegion,trackFile,boost,allowRuns=true) {
+  async function parseInput(input, progress, onRegion,trackFile,boost,onDisplay,allowRuns=true) {
     const file = typeof Blob !== 'undefined' && input instanceof Blob;
     if (!file && !(input instanceof Uint8Array)) input = new Uint8Array(input);
     const size = file ? input.size : input.byteLength;
@@ -264,7 +264,7 @@
     }
     // Wait until validation before submitting a fast stream to the census.
     // A retry cannot leak unverified region data into the worker pool.
-    const parser = readRoot(runs?null:onRegion,boost);
+    const parser = readRoot(runs?null:onRegion,boost,onDisplay);
     let result = parser.next(), last = 0;
     try {
       while (true) {
@@ -290,7 +290,7 @@
       await reader.cancel().catch(()=>{});
       if(runs&&e.retryGzip){
         parser.return();progress?.('正在使用系统解压器重新读取…');
-        return parseInput(input,progress,onRegion,trackFile,boost,false);
+        return parseInput(input,progress,onRegion,trackFile,boost,onDisplay,false);
       }
       throw e;
     } finally { reader.releaseLock(); }
@@ -308,7 +308,20 @@
     region: {Position:'coords', Size:'coords', BlockStatePalette:'palette', BlockStates:'states', Entities:'entity', TileEntities:'tile'},
     coords: {x:1, y:1, z:1},
     palette: {Name:1, Properties:1},
-    entity: {EntityData:'entity', Pos:1, Rotation:1, id:1, block_state:'palette', transformation:'transform'},
+    // Display components can be old JSON strings, direct compounds, or
+    // lists (including NBT's empty-key wrappers). Never retain click/hover
+    // actions or unrelated entity metadata for static text rendering.
+    textComponent: {'':'textComponent',text:1,extra:'textComponent',translate:1,fallback:1,with:'textComponent',
+      color:1,bold:1,italic:1,underlined:1,strikethrough:1,obfuscated:1,shadow_color:1,font:1,
+      keybind:1,selector:1,score:'scoreText',nbt:1},
+    scoreText: {name:1,objective:1,value:1},
+    entity: {EntityData:'entity', Pos:1, Rotation:1, id:1, block_state:'palette', transformation:'transform',
+      text:'textComponent',billboard:1,alignment:1,line_width:1,background:1,default_background:1,
+      text_opacity:1,shadow:1,see_through:1,
+      ShowArms:1,Small:1,Invisible:1,NoBasePlate:1,Pose:'pose',Facing:1,Item:'frameItem',ItemRotation:1,
+      show_arms:1,small:1,invisible:1,no_base_plate:1,pose:'pose',facing:1,item:'frameItem',item_rotation:1},
+    pose:{Head:1,Body:1,LeftArm:1,RightArm:1,LeftLeg:1,RightLeg:1,head:1,body:1,left_arm:1,right_arm:1,left_leg:1,right_leg:1},
+    frameItem:{id:1,count:1,Count:1},
     transform: {translation:1, left_rotation:'rotation', right_rotation:'rotation', scale:1},
     rotation: {angle:1, axis:1},
     tile: {x:1, y:1, z:1, TileNBT:'tile', front_text:1, back_text:1, Text1:1, Text2:1, Text3:1, Text4:1, Color:1, GlowingText:1}
@@ -354,7 +367,10 @@
       }
       pg.scale[j]=sx;pg.scale[j+1]=sy;pg.scale[j+2]=sz;
       if(dx||dy||dz){
-        if(!pg.delta){pg.delta=new Float64Array(pg.xyz.length);this.bytes+=pg.delta.byteLength}
+        if(!pg.delta){pg.delta=new Float32Array(pg.xyz.length);this.bytes+=pg.delta.byteLength}
+        if(pg.delta.BYTES_PER_ELEMENT===4&&(Math.fround(dx)!==dx||Math.fround(dy)!==dy||Math.fround(dz)!==dz)){
+          this.bytes+=pg.delta.byteLength;pg.delta=Float64Array.from(pg.delta);
+        }
         pg.delta[j]=dx;pg.delta[j+1]=dy;pg.delta[j+2]=dz;
       }
       pg.ids[i]=slot;this.palette[slot].count++;
@@ -366,6 +382,7 @@
       const e=item?.EntityData||item,p=item?.Pos||e?.Pos,r=e?.Rotation;
       if(e?.id!=='minecraft:block_display'&&e?.id!=='block_display'||!Array.isArray(p)||p.length!==3||
         (r!=null&&(!Array.isArray(r)||r.length!==2||r[0]!==0||r[1]!==0)))return false;
+      if(e.billboard==='center')return false;
       const b=e.block_state,t=e.transformation;
       const props=b?.Properties??null;
       if(typeof b?.Name!=='string'||props!=null&&(typeof props!=='object'||Array.isArray(props)||
@@ -383,6 +400,79 @@
         (!Array.isArray(q)||q.length!==4||q[0]!==0||q[1]!==0||q[2]!==0||q[3]!==1))return false;
       return this.add(b.Name,p[0],p[1],p[2],s[0],s[1],s[2],d[0],d[1],d[2],props,key);
     }
+  }
+  // When a display faces the camera and only spins around its local Z axis
+  // there is no need to retain a tree of NBT objects per placement. Keep
+  // origins for clipping, and preserve the signed translation and rotation.
+  class FacingRecords extends DisplayRecords {
+    constructor(limit){super(limit);this.facing=true}
+    put(name,x,y,z,w,h,d,dx,dy,dz,q,r,props,key,entry){
+      const norm=q*q+r*r;
+      if(!(norm>0&&Number.isFinite(norm)))return false;
+      if(!this.add(name,x,y,z,w,h,d,dx,dy,dz,props,key,entry))return false;
+      const pg=this.last,i=(pg.used-1)*2;
+      if(!pg.spin){pg.spin=new Float32Array(pg.ids.length*2);this.bytes+=pg.spin.byteLength}
+      pg.spin[i]=(r*r-q*q)/norm;pg.spin[i+1]=2*q*r/norm;
+      return true;
+    }
+    append(item){
+      const e=item?.EntityData||item,p=item?.Pos||e?.Pos;
+      if((e?.id!=='minecraft:block_display'&&e?.id!=='block_display')||e.billboard!=='center'||
+        !Array.isArray(p)||p.length!==3)return false;
+      const b=e.block_state,props=b?.Properties??null,t=e.transformation;
+      if(typeof b?.Name!=='string'||!b.Name||t!=null&&(Array.isArray(t)||typeof t!=='object')||
+        props!=null&&(typeof props!=='object'||Array.isArray(props)||Object.keys(props).length>64||
+        Object.values(props).some(v=>typeof v!=='string')))return false;
+      const s=t?.scale??[1,1,1],v=t?.translation??[0,0,0],l=t?.left_rotation??[0,0,0,1],r=t?.right_rotation;
+      if(!Array.isArray(s)||s.length!==3||!Array.isArray(v)||v.length!==3||
+        !Array.isArray(l)||l.length!==4||l[0]!==0||l[1]!==0||
+        (r!=null&&(!Array.isArray(r)||r.length!==4||r[0]!==0||r[1]!==0||r[2]!==0||r[3]!==1)))return false;
+      return this.put(b.Name,p[0],p[1],p[2],s[0],s[1],s[2],v[0],v[1],v[2],l[2],l[3],
+        props,props?JSON.stringify(props):'',null);
+    }
+  }
+  // A plan is learned only after the general parser accepts a complete
+  // placement. Compare every tag, length and constant field on subsequent
+  // entries. Only the numeric payloads below are allowed to vary.
+  function facingPlan(bytes,start,end,trace,item){
+    if(!trace||trace.bytes!==bytes||item.EntityData||end-start>4096||end<=start)return null;
+    const sample=bytes.slice(start,end),view=new DataView(sample.buffer,sample.byteOffset,sample.length);
+    const spans=[];
+    function range(offset,type,count,skip=0){
+      const k=offset-start;
+      if(!(k>=0&&k+5+count*fixed[type]<=sample.length)||view.getUint8(k)!==type||
+         view.getUint32(k+1)!==count)return -1;
+      const at=k+5+skip*fixed[type];
+      spans.push([at,k+5+count*fixed[type]]);
+      return at;
+    }
+    const pos=range(trace.pos,6,3),scale=range(trace.scale,5,3),delta=range(trace.translation,5,3);
+    const spin=range(trace.left_rotation,5,4,2);
+    if(pos<0||scale<0||delta<0||spin<0)return null;
+    const uuid=trace.uuid-start;
+    if(uuid>=0&&uuid+20<=sample.length&&view.getUint32(uuid)===4)spans.push([uuid+4,uuid+20]);
+    spans.sort((a,b)=>a[0]-b[0]);
+    const chunks=[],tail=[];
+    let last=0;
+    for(const [from,to] of [...spans,[sample.length,sample.length]]){
+      if(last>from)return null;
+      for(;last+4<=from;last+=4)chunks.push(last,view.getUint32(last));
+      for(;last<from;last++)tail.push(last,sample[last]);
+      last=to;
+    }
+    const words=Uint32Array.from(chunks),rest=Uint32Array.from(tail);
+    const name=item.block_state.Name,props=item.block_state.Properties??null,key=props?JSON.stringify(props):'',entry={};
+    return (v,b,i,regular,out)=>{
+      if(i+sample.length>b.length)return 0;
+      for(let j=0;j<words.length;j+=2)if(v.getUint32(i+words[j])!==words[j+1])return 0;
+      for(let j=0;j<rest.length;j+=2)if(b[i+rest[j]]!==rest[j+1])return 0;
+      const p=i+pos,s=i+scale,t=i+delta,q=i+spin;
+      if(!out.put(name,v.getFloat64(p),v.getFloat64(p+8),v.getFloat64(p+16),
+        v.getFloat32(s),v.getFloat32(s+4),v.getFloat32(s+8),
+        v.getFloat32(t),v.getFloat32(t+4),v.getFloat32(t+8),
+        v.getFloat32(q),v.getFloat32(q+4),props,key,entry))return 0;
+      out.fast++;return i+sample.length;
+    };
   }
   // Learn only from one fully parsed compound. Every byte of the tag
   // structure is checked again on every hit. Variable UUIDs, double Pos,
@@ -445,7 +535,7 @@
   // A synchronous generator handles all scalars already in the current
   // window. Only refilling a window yields to the decompressor. Large arrays
   // can straddle any number of windows in either raw or gzip input.
-  function* readRoot(onRegion,boost) {
+  function* readRoot(onRegion,boost,onDisplay) {
     let bytes = yield, offset = 0, budget = 4_000_000,declared=0,trace=null;
     const pool = new PagePool(boost?.pages||128,true,boost);
     const displayStates=new Map();
@@ -529,11 +619,31 @@
       const value = view.getBigInt64(take(8)), n = Number(value);
       return Number.isSafeInteger(n) ? n : String(value);
     };
+    // NBT repeats short field names and IDs many thousands of times. The
+    // table is bounded per input and validates *every* byte on a hit. Store
+    // an independent copy so no decoded name can keep a stream page alive.
+    const strings=new Array(2048);
+    function shortString(n){
+      const p=take(n);
+      if(!n)return '';
+      if(n>80)return readText(bytes.subarray(p,offset));
+      let hash=n;
+      for(let i=0;i<n;i++)hash=(Math.imul(hash,31)+bytes[p+i])|0;
+      const slot=(hash^(hash>>>16))&2047,hit=strings[slot];
+      if(hit&&hit.raw.length===n){
+        let i=0;
+        while(i<n&&hit.raw[i]===bytes[p+i])i++;
+        if(i===n)return hit.text;
+      }
+      const raw=bytes.subarray(p,offset),text=readText(raw);
+      if(!hit)strings[slot]={raw:new Uint8Array(raw),text};
+      return text;
+    }
     function* string() {
       if(offset+2>bytes.length)yield* ensure(2);
       const length=view.getUint16(take(2));
       if(offset+length>bytes.length)yield* ensure(length);
-      return readText(bytes.subarray(take(length),offset));
+      return shortString(length);
     }
     function* skip(t,depth) {
       if (depth>64)fail('NBT 结构过于复杂，无法读取。');
@@ -590,25 +700,44 @@
             declared+=length;
             requireTag(declared<=limits.entities,'投影实体列表超过 '+limits.entities.toLocaleString('en-US')+' 条。');
             const list=[],records=declared>=131072?new DisplayRecords(length):null;
-            const plans=[];
+            const plans=[],facing=new FacingRecords(length);
             let tries=0;
             for(let i=0;i<length;i++){
               let next=0;
-              for(let k=0;k<plans.length&&!next;k++)next=plans[k](view,bytes,offset,records);
+              for(let k=0;k<plans.length&&!next;k++)next=plans[k](view,bytes,offset,records,facing);
               if(next){offset=next;continue}
               const before=budget,start=offset;
               if(records&&plans.length<6&&tries++<128)trace={bytes};
               const item=yield* payload(type,depth+1,role);
-              if(records&&records.append(item)){
+              if(facing.append(item)){
+                if(trace){
+                  const plan=facingPlan(bytes,start,offset,trace,item);
+                  if(plan)plans.push(plan);
+                }
+                budget=before;
+              }else if(records&&records.append(item)){
                 if(trace){
                   const plan=displayPlan(bytes,start,offset,trace,item);
                   if(plan)plans.push(plan);
                 }
                 budget=before;
               }else list.push(compactDisplay(item));
+              // Hint only after a validated placement. The render compiler
+              // still examines every material, transform and region.
+              if(onDisplay&&records&&(facing.count||records.count)){
+                const sample=facing.count?facing:records;
+                const name=sample.palette[0].name;
+                if(sample.facing)onDisplay('facing');
+                else if(/^minecraft:[a-z_]+_stained_glass$/.test(name)){
+                  const [w,h,d]=sample.pages[0].scale;
+                  onDisplay(d<=Math.min(w,h)*.25?'sheet':'overlap');
+                }
+                onDisplay=null;
+              }
               trace=null;
             }
             if(records?.count){records.ids=null;list.displays=records}
+            if(facing.count){facing.ids=null;list.facing=facing}
             return list;
           }
           requireTag(tiles||length<=budget,'NBT 附加列表超过可用内存预算。');
@@ -640,14 +769,18 @@
             if(offset===bytes.length)yield* ensure(1);
             const type=byte();
             if(!type)break;
-            const name = yield* string();
+            let name;
+            if(offset+2<=bytes.length&&offset+2+view.getUint16(offset)<=bytes.length)
+              name=shortString(view.getUint16(take(2)));
+            else name=yield* string();
             if(trace){
               if(depth===4&&role==='entity'){
                 if(name==='Pos'&&type===9)trace.pos=offset;
                 if(name==='UUID'&&type===11)trace.uuid=offset;
                 if(name==='transformation'&&type===9)trace.transform=offset;
               }else if(depth===5&&role==='palette'&&name==='Name'&&type===8)trace.name=offset;
-              else if(depth===5&&role==='transform'&&name==='scale'&&type===9)trace.scale=offset;
+              else if(depth===5&&role==='transform'&&type===9&&
+                (name==='scale'||name==='translation'||name==='left_rotation'))trace[name]=offset;
             }
             if (fields && !Object.hasOwn(fields, name)) { yield* skip(type, depth + 1); continue; }
             if(role==='regions'&&!Object.hasOwn(compound,name)&&++regionCount>limits.regions)
@@ -899,9 +1032,9 @@
     delete data.blockWire;data.blocks=blocks;
     return data;
   };
-  globalThis.readLitematic = async function readLitematic(input, filename = '', {forcePacked = false,progress,timing,scanner,transferSmall=false,trackFile=false,boost=null} = {}) {
+  globalThis.readLitematic = async function readLitematic(input, filename = '', {forcePacked = false,progress,timing,scanner,transferSmall=false,trackFile=false,boost=null,onDisplay=null} = {}) {
     const mark=timing?performance.now():0;
-    const {root,fileBytes,nbtBytes,gzip,signatures,runBytes}=await parseInput(input,progress,scanner?.offer,trackFile,boost), meta=root.Metadata||{};
+    const {root,fileBytes,nbtBytes,gzip,signatures,runBytes}=await parseInput(input,progress,scanner?.offer,trackFile,boost,onDisplay), meta=root.Metadata||{};
     const parsed=timing?performance.now():0;
     if(timing&&runBytes)timing.runBytes=runBytes;
     if(timing)timing.read=parsed-mark;
@@ -950,13 +1083,14 @@
           tileMap.set((y * sz + z) * sx + x, tile.TileNBT || tile);
         }
       }
-      if(items.displays){
-        const set=items.displays,bounds=regions[region];
+      for(const set of [items.displays,items.facing]){
+        if(!set)continue;
+        const bounds=regions[region];
         set.region=region;set.pos=pos;displaySets.push(set);
         displayCount+=set.count;compactCount+=set.count;displayBytes+=set.bytes;
         if(timing)timing.fastEntities=(timing.fastEntities||0)+set.fast;
-        bounds.entityMin=set.lo.map((v,k)=>Math.floor(v+pos[k]));
-        bounds.entityMax=set.hi.map((v,k)=>Math.floor(v+pos[k]));
+        bounds.entityMin=set.lo.map((v,k)=>Math.min(bounds.entityMin?.[k]??Infinity,Math.floor(v+pos[k])));
+        bounds.entityMax=set.hi.map((v,k)=>Math.max(bounds.entityMax?.[k]??-Infinity,Math.floor(v+pos[k])));
         stats.lo=Math.min(stats.lo,bounds.entityMin[1]);stats.hi=Math.max(stats.hi,bounds.entityMax[1]);
         stats.counts[region]+=set.count;
         for(const {name,props,count} of set.palette){
@@ -1068,14 +1202,17 @@
       totalBlocks: total>2147483647 || meta.TotalBlocks<0 ? total : numeric(meta.TotalBlocks,total),
       fileBytes,nbtBytes,gzip,
       size: validPos(dims) && dims.every(v => v > 0) ? dims : hi.map((v, i) => v - lo[i]),
-      regions, entities, displayCount,entityCount:entities.length+compactCount,ordinaryEntities:entities.length,displaySets
+      regions, entities, displayCount,textCount:entities.reduce((s,e)=>s+(e.name==='minecraft:text_display'),0),entityCount:entities.length+compactCount,ordinaryEntities:entities.length,displaySets
     };
     if(signatures)data.signatures=signatures;
     const pool=packed.find(r=>r.states?.pool)?.states.pool;
     data.residentBytes=displayBytes+(pool?pool.inline+Math.min(pool.packedLimit,pool.packedBytes):scanBytes);
     // Keep the entity list worker-local, even for display-only files with
     // almost empty block palettes. Only counters and the preview are cloned.
-    if (displayCount || forcePacked || total > PACKED_BLOCKS || volume > PACKED_CELLS || packed.some(part=>part.usedStates>4096)) {
+    // Keep the text payload and full block mesh together in the renderer.
+    // Otherwise the UI builds a large object graph only to clone it back.
+    const textHeavy=transferSmall&&total>=32768&&packed.some(part=>part.tileMap.size>=256);
+    if (displayCount || textHeavy || forcePacked || total > PACKED_BLOCKS || volume > PACKED_CELLS || packed.some(part=>part.usedStates>4096)) {
       if(displayCount)stats.displayMaterials=[...displayMaterials.values()].sort((a,b)=>b.n-a.n||a.b.name.localeCompare(b.b.name));
       if (!Number.isFinite(stats.lo)) fail('投影中只有空气，没有可渲染的方块或实体。');
       stats.materials = [...materials.values()].sort((a,b) => b.n - a.n || a.b.name.localeCompare(b.b.name));

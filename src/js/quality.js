@@ -7,12 +7,14 @@ function qualityRenderer(){
   let startup=null,active=null,cached=null,unavailable='',failedScene=null,failedReason='';
   let failedBoost=false;
   const MB=1024*1024;
-  const MAX_FACES=4*1024*1024;
+  // This also caps the shared indirect draw buffer at 8 MiB.
+  const MAX_FACES=1024*1024;
   const release=objects=>{while(objects.length)objects.pop().destroy()};
   function discardTargets(model){
     clearTimeout(model.idle);
     for(const entry of model.pools)release(entry.objects);
     model.pools.length=0;
+    model.layers?.destroy();model.layers=null;
   }
   const poolBytes=items=>items.reduce((a,b)=>a+b.size,0);
   function freeSpace(items,size,limit,count){
@@ -44,8 +46,12 @@ function qualityRenderer(){
     const adapter=await navigator.gpu.requestAdapter({powerPreference:'high-performance'});
     if(!adapter||adapter.info?.isFallbackAdapter)throw Error('未找到可用的硬件适配器');
     const timed=adapter.features.has('timestamp-query');
+    // Request permission for larger bindings only where the adapter supports
+    // them. Allocation stays lazy and follows the local memory budget.
+    const storage=Math.min(512*MB,adapter.limits.maxStorageBufferBindingSize,adapter.limits.maxBufferSize);
     const device=await adapter.requestDevice({requiredFeatures:timed?['timestamp-query']:[],
-      requiredLimits:{maxTextureDimension2D:Math.min(16384,adapter.limits.maxTextureDimension2D)}});
+      requiredLimits:{maxTextureDimension2D:Math.min(16384,adapter.limits.maxTextureDimension2D),
+        maxStorageBufferBindingSize:storage,maxBufferSize:Math.max(storage,Math.min(256*MB,adapter.limits.maxBufferSize))}});
     const adapterName=adapter.info?.description||[adapter.info?.vendor,adapter.info?.architecture].filter(Boolean).join(' ').toUpperCase();
     const gpuState={device,timed,adapter:adapterName,error:''};
     active=gpuState;
@@ -67,8 +73,10 @@ function qualityRenderer(){
       fragment:{module,entryPoint,targets:[{format:'rgba8unorm',writeMask:opaque?GPUColorWrite.ALL:0}]},
       depthStencil:opaque?{format:'depth32float',depthWriteEnabled:true,depthCompare:'greater-equal'}:undefined
     });
-    [gpuState.cull,gpuState.solid,gpuState.blend,gpuState.resolve]=await Promise.all([
-      compute('compactRuns'),draw('solid',true),draw('translucent',false),compute('resolveImage')
+    gpuState.ensureAlpha=()=>gpuState.alpha??=Promise.all([draw('translucent',false),compute('resolveImage')])
+      .then(([blend,resolve])=>{gpuState.blend=blend;gpuState.resolve=resolve});
+    [gpuState.cull,gpuState.solid,gpuState.opaque]=await Promise.all([
+      compute('compactRuns'),draw('solid',true),compute('resolveOpaque')
     ]);
     return gpuState;
   }
@@ -93,10 +101,10 @@ function qualityRenderer(){
     })();
   }
   function precompile(kind){
-    warm().then(state=>state&&densePipeline(state,kind)).catch(()=>{});
+    warm().then(state=>state&&(kind==='alpha'?state.ensureAlpha():densePipeline(state,kind))).catch(()=>{});
   }
-  // All sizes are exact. arrayLength() in the culling shader uses the live
-  // length of the piece buffer to guard the final workgroup.
+  // Allocation sizes are exact. The first word of each packed page guards
+  // the last partial workgroup independently of its byte length.
   function allocator(device,objects){
     const U=GPUBufferUsage;
     return (data,flags=U.STORAGE|U.COPY_DST)=>{
@@ -110,13 +118,21 @@ function qualityRenderer(){
     };
   }
   async function upload(state,scene,job,stats,boost){
-    if(cached?.scene===scene&&!!boost===!!cached.boost)return cached;
+    if(cached?.scene===scene&&!!boost===!!cached.boost&&!!boost?.reduced===!!cached.boost?.reduced)return cached;
     clear();
     const start=performance.now(),{device}=state,objects=[],alloc=allocator(device,objects);
     const budget=(boost?.model||(navigator.deviceMemory>=16?1280:navigator.deviceMemory>=8||!navigator.deviceMemory?1024:384))*MB;
     const pages=[],[cx,cy,cz]=scene.mid;
-    const capacity=scene.tiles?.length===0?1:Math.min(MAX_FACES,Math.max(1,scene.instances||65536));
-    const records=new Uint32Array(capacity*3),coords=new Float32Array(4*4096);
+    // Small files remain device-resident. Larger meshes use a rolling
+    // upload window, reusing the CPU page instead of cloning a second mesh.
+    const keepBytes=(boost?.reduced?4:boost?8:6)*MB;
+    const alignment=device.limits.minStorageBufferOffsetAlignment||256;
+    const pageRefs=[],runScratch={};
+    let hostExtra=0,replaceable=0,windowSize=0,paged=0;
+    const extraLimit=Math.min(192,(boost?.host||1024)*.0625)*MB;
+    const capacity=scene.tiles?.length===0?1:Math.min(scene.tiles?524288:4096,Math.max(1,scene.instances||65536));
+    const input=new Uint32Array(capacity*3+2),records=input.subarray(2),coords=new Float32Array(4*4096);
+    const encodePage=makePieceEncoder(capacity);
     const lengths=Uint32Array.from(scene.kinds,s=>s.faces.length);
     const materials=Uint8Array.from(scene.kinds,s=>s.faces.some(f=>f.t.blend)?2:0);
     let bytes=0,submitted=0,total=0,maxFaces=1,radius=Math.max(8,scene.displayRadius||0);
@@ -132,16 +148,34 @@ function qualityRenderer(){
     }
     function flush(){
       if(!used)return;
-      bytes+=used*12+count*16;
+      const encoded=encodePage(input,used);
+      bytes+=encoded.byteLength+count*16;
       if(bytes>budget)throw Error('模型超出显存缓存预算');
-      pages.push({pieces:alloc(records.subarray(0,used*3)),anchors:alloc(coords.subarray(0,count*4)),
-        used,blend,loX,loY,loZ,hiX,hiY,hiZ});
+      const page={used,blend,loX,loY,loZ,hiX,hiY,hiZ};
+      const anchors=coords.subarray(0,count*4);
+      const extra=Math.max(0,encoded.byteLength+anchors.byteLength-replaceable);
+      if(bytes>keepBytes&&hostExtra+extra<=extraLimit){
+        const data=encoded.slice();
+        page.host=gpuPageLayout(data,anchors.slice(),alignment);
+        windowSize=Math.max(windowSize,page.host.size);
+        hostExtra+=extra;paged++;
+        // Commit only after the entire page is encoded. A cancelled upload
+        // leaves all tiles readable for CPU fallback or a later camera.
+        for(const ref of pageRefs){
+          const {tile,start,n,used,narrow,span,ao}=ref;
+          tile.runPage={data,start,n,used,narrow,span,ao};tile.mesh=null;
+        }
+      }else{
+        page.pieces=alloc(encoded);page.anchors=alloc(anchors);
+      }
+      pages.push(page);
+      replaceable=0;pageRefs.length=0;
       total+=used;maxFaces=Math.max(maxFaces,faces);used=count=faces=blend=0;
     }
     try{
       const groups=scene.tiles||scene.batches;
       for(let t=0;t<groups.length;t++){
-        const tile=groups[t],b=scene.tiles?(tile.mesh||scene.getTile(tile)):tile;
+        const tile=groups[t],b=scene.tiles?(tileRuns(tile,runScratch)||scene.getTile(tile)):tile;
         const runs=b.lengths?b.lengths.length:b.used;
         const regular=!!b.pos,shade=b.bits||b.ao;
         // Most tiles fit in a single page. Their exact face totals and
@@ -153,6 +187,10 @@ function qualityRenderer(){
           if(used+runs>capacity||faces+tile.faceCount>MAX_FACES||count===4096)flush();
           const word=anchor(tile.x-cx,tile.y-cy,tile.z-cz,31)<<20;
           const {ids,pos,lengths:span}=b;
+          if(tile.mesh||tile.runPage){
+            pageRefs.push({tile,start:used,n:runs,used:b.used,narrow:ids.BYTES_PER_ELEMENT===2,span:!!span,ao:!!shade});
+            replaceable+=pos.byteLength+ids.byteLength+(span?.byteLength||0)+(shade?.byteLength||0);
+          }
           let j=used*3;
           if(span){
             if(shade)for(let i=0;i<runs;i++){
@@ -185,8 +223,9 @@ function qualityRenderer(){
           records[j+2]=shade?shade[i]:0;
           faces+=n;blend|=materials[model];used++;
         }
-        if(bytes-submitted>=96*MB){
-          await device.queue.onSubmittedWorkDone();
+        if(bytes-submitted>=32*MB){
+          if(paged)await new Promise(resolve=>setTimeout(resolve,0));
+          else await device.queue.onSubmittedWorkDone();
           // Changing the camera invalidates the image only. Finish the
           // shared upload so dragging during the first HD pass does not
           // discard hundreds of megabytes and start over on release.
@@ -217,10 +256,14 @@ function qualityRenderer(){
         if(bytes>budget)throw Error('展示实体超出当前显存预算');
         dense={pipeline:await densePipeline(state,kind),buffers:buffers.map(a=>a?alloc(a):null)};
       }
+      // Binding subranges lets every page use one physical allocation.
+      // Its size is independent of the number of pages in the file.
+      const windowBuffer=paged?alloc(Math.max(windowSize,(boost?.reduced?4:8)*MB)):null;
       stats.upload=performance.now()-start;
       const measured={...scene,boundsOnly:true,gpuOnly:true,views:[]};
-      cached={scene,measured,pages,objects,bytes,total,maxFaces,stack,dense,inv:.45/radius,boost,
-        pools:[],materials:[],materialBudget:boost?boost.materials*MB:Math.max(0,Math.min(64*MB,budget-bytes))};
+      cached={scene,measured,pages,objects,bytes:poolBytes(objects),encodedBytes:bytes,windowBuffer,paged,
+        total,maxFaces,stack,dense,inv:.45/(radius+(scene.textRadius||0)),boost,
+        pools:[],materials:[],materialBudget:boost?boost.materials*MB:Math.max(0,Math.min(24*MB,budget-bytes))};
       return cached;
     }finally{if(cached?.objects!==objects)release(objects)}
   }
@@ -282,7 +325,7 @@ function qualityRenderer(){
       }
       faces[p+3]=f.u;faces[p+7]=f.v;
       faces[p+12]=f.du;faces[p+13]=f.dv;faces[p+14]=f.eu;faces[p+15]=f.ev;
-      faces[p+16]=f.tint[0]*f.light;faces[p+17]=f.tint[1]*f.light;faces[p+18]=f.tint[2]*f.light;
+      faces[p+16]=f.tint[0]*f.light;faces[p+17]=f.tint[1]*f.light;faces[p+18]=f.tint[2]*f.light;faces[p+19]=f.seeThrough?1:0;
       u[p+20]=offset;u[p+21]=t.w;u[p+22]=t.h;
       if(f.shading){
         u[p+23]=f.shading.mask;
@@ -296,7 +339,8 @@ function qualityRenderer(){
     const atlas=new Uint8Array(Math.max(1,pixels)*4);
     for(const [t,offset] of textures)atlas.set(t.rgba,offset*4);
     const overlap=view.dense?.kind==='overlap'?alloc(overlapGrid(view)):null;
-    return {kinds:alloc(kinds),lookup:alloc(lookup),faces:alloc(faces),texels:alloc(atlas),overlap,
+    const facing=view.facing?[null,alloc(view.facing.tree),alloc(view.facing.stream)]:null;
+    return {kinds:alloc(kinds),lookup:alloc(lookup),faces:alloc(faces),texels:alloc(atlas),overlap,facing,
       blend,minX,maxX,minY,maxY};
   }
   // Keep projected quads together with the matching GPU buffers. Zoom may
@@ -314,12 +358,14 @@ function qualityRenderer(){
     const index=list.findIndex(m=>m.view===view&&m.filtered===filtered);
     if(index>=0){
       const hit=list.splice(index,1)[0];list.unshift(hit);stats.matHits++;
+      stats.viewPeakBytes=Math.max(stats.viewPeakBytes||0,hit.size);
       return hit.mat;
     }
     const mat=shapes(view,allocator(device,temporary)),size=poolBytes(temporary);
+    stats.viewPeakBytes=Math.max(stats.viewPeakBytes||0,size);
     // Retaining uncompressed JS geometry can cost more than the WebGPU
     // buffers. Reserve the longest history for compact packed projections.
-    const count=model.boost?(view.templates.packed?10:4):2;
+    const count=model.boost&&view.templates.packed?4:2;
     if(size<=model.materialBudget/(model.boost?1:2)){
       freeSpace(list,size,model.materialBudget,count);
       list.unshift({view,filtered,mat,size,objects:temporary.splice(0)});
@@ -336,14 +382,15 @@ function qualityRenderer(){
     return (Math.min(e,h)+Math.min(f,i)+Math.min(g,j)+mat.minY)*scale+ty<=row+height+1&&
       (Math.max(e,h)+Math.max(f,i)+Math.max(g,j)+mat.maxY)*scale+ty>=row-1;
   }
-  async function stripe(state,model,mat,proj,options,w,rows,row,ss,ctx,x,stats){
+  async function stripe(state,model,mat,proj,options,w,rows,row,ss,ctx,x,stats,layersPlan,job){
+    const plain=layersPlan.plain;
+    if(mat.blend&&!state.blend)await state.ensureAlpha();
     const {device,timed,cull,solid,blend,resolve}=state;
     const objects=[],alloc=allocator(device,objects),U=GPUBufferUsage,T=GPUTextureUsage;
     const width=w*ss,height=rows*ss,length=width*height,bytes=w*rows*4;
     const guide=options._guides?.[x/w],cols=Math.ceil(w/4);
     const pickBytes=guide?cols*Math.ceil(rows/4)*4:0;
-    const maxLayers=Math.min(options.boost?8388608:4194304,Math.floor(device.limits.maxStorageBufferBindingSize/16));
-    const capacity=mat.blend?Math.min(maxLayers,Math.floor(length*1.6)+65536):1;
+    const capacity=mat.blend?Math.min(layersPlan.limit,Math.max(layersPlan.floor,Math.ceil(length*.75)+8192)):1;
     function texture(format){
       const t=device.createTexture({size:[width,height],format,usage:T.RENDER_ATTACHMENT|T.TEXTURE_BINDING});
       objects.push(t);return t.createView();
@@ -362,35 +409,43 @@ function qualityRenderer(){
       return alloc(a,U.UNIFORM|U.COPY_DST);
     }
     try{
-      // Single in-flight strip. On roomy devices reuse several recently
-      // drawn frame sizes instead of reallocating the full depth/alpha set.
+      // Only one strip can be in flight. The final partial strip uses a
+      // smaller viewport in the same attachments, including overflow retries.
       const pool=model.pools;
-      const index=pool.findIndex(t=>t.width===width&&t.height===height&&t.capacity===capacity&&t.bytes===bytes&&t.pickBytes===pickBytes);
-      clearTimeout(model.idle);
-      let target;
-      if(index>=0){
-        target=pool.splice(index,1)[0];stats.targetHits++;
-      }else{
-        const size=(mat.grid?0:12*length+model.maxFaces*8+capacity*16)+2*(bytes+pickBytes)+128;
-        freeSpace(pool,size,(options.boost?.targets||0)*MB,options.boost?4:1);
-        let color,depth,compact,indirect,heads,layers;
+      let target=pool.pop();
+      if(target&&(target.plain!==plain||target.width!==width||target.height<height||
+          target.bytes<bytes||target.pickBytes<pickBytes||!!target.pickBytes!==!!pickBytes)){
+        release(target.objects);target=null;
+      }
+      if(model.layers&&(model.layers.size<capacity*16||model.layers.size>layersPlan.limit*16||plain||mat.grid)){
+        model.layers.destroy();model.layers=null;
+      }
+      if(!plain&&!mat.grid&&!model.layers){
+        model.layers=device.createBuffer({size:capacity*16,usage:U.STORAGE});
+      }
+      const layers=model.layers;
+      if(target)stats.targetHits++;
+      else{
+        const size=(mat.grid?0:(plain?8:12)*length+model.maxFaces*8)+2*(bytes+pickBytes)+128;
+        let color,depth,compact,indirect,heads;
         if(!mat.grid){
           color=texture('rgba8unorm');depth=texture('depth32float');
           compact=alloc(model.maxFaces*8,U.STORAGE);
           indirect=alloc(new Uint32Array([4,0,0,0]),U.STORAGE|U.INDIRECT|U.COPY_DST);
-          heads=alloc(length*4);layers=alloc(capacity*16,U.STORAGE);
+          if(!plain)heads=alloc(length*4);
         }
         const counters=alloc(8+pickBytes,U.STORAGE|U.COPY_DST|U.COPY_SRC);
         const output=alloc(bytes,U.STORAGE|U.COPY_SRC),clockOffset=Math.ceil((bytes+pickBytes+8)/8)*8;
         const readback=alloc(clockOffset+(timed?16:0),U.MAP_READ|U.COPY_DST);
         const querySet=timed?device.createQuerySet({type:'timestamp',count:2}):null;
         if(timed)objects.push(querySet);
-        target={width,height,capacity,bytes,pickBytes,color,depth,compact,indirect,heads,layers,counters,output,size,
+        target={width,height,bytes,pickBytes,plain,color,depth,compact,indirect,heads,counters,output,size,
           readback,querySet,clockOffset,objects:objects.splice(0)};
       }
-      pool.unshift(target);
-      const {color,depth,compact,indirect,heads,layers,counters,output,readback,querySet,clockOffset}=target;
-      const encoder=device.createCommandEncoder();
+      pool.push(target);
+      stats.targetPeakBytes=Math.max(stats.targetPeakBytes||0,target.size+(layers?.size||0));
+      const {color,depth,compact,indirect,heads,counters,output,readback,querySet,clockOffset}=target;
+      let encoder=device.createCommandEncoder(),cursor=0,priorBatch=null;
       const attachment={view:color,loadOp:'load',storeOp:'store'};
       const zAttachment={view:depth,depthLoadOp:'load',depthStoreOp:'store'};
       encoder.clearBuffer(counters);
@@ -405,7 +460,27 @@ function qualityRenderer(){
         const camera=i?uniform(1):params,pipeline=i?blend:solid;
         for(const page of visible){
           if(i&&!page.blend)continue;
-          const common={0:camera,5:page.pieces,6:page.anchors};
+          let pieces=page.pieces,anchors=page.anchors;
+          if(page.host){
+            const data=page.host,buffer=model.windowBuffer;
+            if(cursor+data.size>buffer.size){
+              // The queue orders writes after the preceding submission.
+              // Keep at most two batches in flight, limiting driver staging
+              // while allowing the CPU to encode the next group of draws.
+              device.queue.submit([encoder.finish()]);
+              const submitted=device.queue.onSubmittedWorkDone();
+              if(priorBatch)await priorBatch;
+              priorBatch=submitted;
+              if(job?.canceled){await submitted;return 0}
+              encoder=device.createCommandEncoder();cursor=0;
+            }
+            device.queue.writeBuffer(buffer,cursor,data.pieces);
+            device.queue.writeBuffer(buffer,cursor+data.split,data.anchors);
+            pieces={buffer,offset:cursor,size:data.pieces.byteLength};
+            anchors={buffer,offset:cursor+data.split,size:data.anchors.byteLength};
+            cursor+=data.size;
+          }
+          const common={0:camera,5:pieces,6:anchors};
           encoder.clearBuffer(indirect,4,4);
           const compactPass=encoder.beginComputePass();
           compactPass.setPipeline(cull);
@@ -415,6 +490,7 @@ function qualityRenderer(){
           const pass=encoder.beginRenderPass({colorAttachments:[attachment],depthStencilAttachment:i?undefined:zAttachment});
           const resources={...common,3:mat.faces,4:mat.texels,7:compact};
           if(i)Object.assign(resources,{10:heads,11:layers,12:counters,13:depth});
+          if(target.height!==height)pass.setViewport(0,0,width,height,0,1);
           pass.setPipeline(pipeline);
           pass.setBindGroup(0,group(pipeline,resources));
           pass.drawIndirect(indirect,0);pass.end();
@@ -422,10 +498,12 @@ function qualityRenderer(){
       }
       const timestamps=mat.grid?{querySet,beginningOfPassWriteIndex:0,endOfPassWriteIndex:1}:{querySet,endOfPassWriteIndex:1};
       const finish=encoder.beginComputePass({timestampWrites:timed?timestamps:undefined});
-      const resolver=model.dense?.pipeline||(model.stack?state.displayResolve:resolve);
-      const resources=mat.grid?{0:params,12:counters,15:output}:{0:params,10:heads,11:layers,12:counters,13:depth,14:color,15:output};
+      const resolver=model.dense?.pipeline||(model.stack?state.displayResolve:plain?state.opaque:resolve);
+      const resources={0:params,12:counters,15:output};
+      if(!mat.grid)Object.assign(resources,{13:depth,14:color});
+      if(heads)Object.assign(resources,{10:heads,11:layers});
       if(model.stack)Object.assign(resources,{16:model.stack.nodes,17:model.stack.texels});
-      if(model.dense)model.dense.buffers.forEach((b,k)=>{resources[16+k]=b||(mat.grid?mat.grid[k-2]:mat.overlap)});
+      if(model.dense)model.dense.buffers.forEach((b,k)=>{resources[16+k]=b||(mat.facing?mat.facing[k]:mat.grid?mat.grid[k-2]:mat.overlap)});
       finish.setPipeline(resolver);
       finish.setBindGroup(0,group(resolver,resources));
       finish.dispatchWorkgroups(Math.ceil(w/8),Math.ceil(rows/8));finish.end();
@@ -436,10 +514,17 @@ function qualityRenderer(){
         encoder.resolveQuerySet(querySet,0,2,stamp,0);
         encoder.copyBufferToBuffer(stamp,0,readback,clockOffset,16);
       }
+      const submitted=performance.now();
       device.queue.submit([encoder.finish()]);
       await readback.mapAsync(GPUMapMode.READ);
+      stats.readbackMs=(stats.readbackMs||0)+performance.now()-submitted;
       const data=readback.getMappedRange(),values=new Uint32Array(data,bytes,2);
       const overflow=values[1];
+      if(mat.blend){
+        layersPlan.used=values[0];
+        stats.layerPeak=Math.max(stats.layerPeak||0,values[0]);
+        stats.layerCapacity=Math.max(stats.layerCapacity||0,capacity);
+      }
       if(timed){
         const times=new BigUint64Array(data,clockOffset,2),duration=Number(times[1]-times[0])/1e6;
         if(duration>0&&duration<60000)stats.gpuMs=(stats.gpuMs||0)+duration;
@@ -456,10 +541,7 @@ function qualityRenderer(){
       readback.unmap();
       if(state.error)throw Error(state.error);
       return overflow;
-    }finally{
-      release(objects);
-      if(model.pools.length)model.idle=setTimeout(()=>discardTargets(model),options.boost?45000:1800);
-    }
+    }finally{release(objects)}
   }
 
   async function paint(state,scene,opts,width,top,ss,ctx,job,stats){
@@ -470,13 +552,11 @@ function qualityRenderer(){
     const model=await upload(state,scene,job,stats,opts.boost);
     if(!model||job?.canceled)return;
     Object.assign(stats,{backend:'webgpu',adapter:state.adapter,bytes:model.bytes,pages:model.pages.length,runs:model.total,
+      encodedBytes:model.encodedBytes,paged:model.paged,windowBytes:model.windowBuffer?.size||0,
       strips:0,ss,project:0,gpuMs:null,ratios:[],stackCount:scene.stackCount||0,displayMode:scene.displayMode});
     const cols=opts.dual?2:1,w=width/cols;
     if(w*ss>state.device.limits.maxTextureDimension2D)throw Error('画面宽度超过设备限制');
-    // Bound the work per dispatch for arbitrarily deep transparent volumes.
-    const pixels=Math.min((opts.boost?.samples||4)*MB,Math.floor(state.device.limits.maxStorageBufferBindingSize/4),
-      scene.displayMode==='overlap'?2*MB:scene.gridCount?(opts.boost?.gpu>=4096?4:2)*MB:Infinity);
-    const stride=Math.min(top,Math.floor(state.device.limits.maxTextureDimension2D/ss),Math.max(1,Math.floor(pixels/(w*ss*ss))));
+    clearTimeout(model.idle);
     stats.targetHits=stats.matHits=0;
     let opposite;
     for(let i=0;i<cols;i++){
@@ -486,11 +566,20 @@ function qualityRenderer(){
         stats.ratios[i]=proj.ratio;
         const mat=materialsFor(state.device,model,proj.view,objects,stats);
         stats.project+=performance.now()-start;
-        let step=stride;
+        // The fragment counter includes rejected fragments. Keep capacity
+        // independent of stripe height after overflow. Shrinking both at
+        // once otherwise fails even for one row through a deep glass wall.
+        const layersPlan=gpuStripPlan(state.device,model,mat,opts,w,top,ss,scene);
+        let step=layersPlan.rows;
+        const hint=mat.layerHint;
+        if(mat.blend&&hint&&hint.w===w&&hint.top===top&&hint.ss===ss&&hint.scale===proj.scale&&
+          hint.tx===proj.tx&&hint.ty===proj.ty&&hint.limit===layersPlan.limit){
+          step=Math.min(step,hint.step);layersPlan.floor=hint.floor;
+        }
         for(let row=0;row<top;){
           if(job?.canceled)return;
           const rows=Math.min(step,top-row);
-          const pending=stripe(state,model,mat,proj,opts,w,rows,row,ss,ctx,i*w,stats);
+          const pending=stripe(state,model,mat,proj,opts,w,rows,row,ss,ctx,i*w,stats,layersPlan,job);
           // While the first strip is running on the GPU, fit the opposite
           // view on the CPU. No additional strip or GPU readback is live.
           if(!i&&cols===2&&scene.tiles&&!opposite){
@@ -500,18 +589,25 @@ function qualityRenderer(){
             stats.project+=performance.now()-t;
           }
           const overflow=await pending;
+          if(job?.canceled)return;
           if(overflow===2)throw Error('透明层数超过显卡合成上限');
           if(overflow){
-            if(rows<=1)throw Error('透明像素超出显卡合成缓冲区');
-            step=Math.floor(rows/2);continue;
+            stats.layerRetries=(stats.layerRetries||0)+1;
+            const grown=layersPlan.floor<layersPlan.limit;
+            layersPlan.floor=layersPlan.limit;
+            if(!grown&&rows<=1)throw Error('透明像素超出显卡合成缓冲区');
+            const estimate=Math.floor(rows*(grown ? .58 : .84)*layersPlan.limit/Math.max(1,layersPlan.used));
+            step=Math.max(1,Math.min(grown?rows:rows-1,estimate));continue;
           }
           row+=rows;
           if(scene.progress)scene.progress(Math.floor((i+row/top)*100/cols));
         }
+        if(mat.blend&&layersPlan.floor)mat.layerHint={w,top,ss,scale:proj.scale,tx:proj.tx,ty:proj.ty,
+          limit:layersPlan.limit,floor:layersPlan.floor,step};
       }finally{release(objects)}
     }
     stats.materialBytes=poolBytes(model.materials);
-    stats.targetBytes=poolBytes(model.pools);
+    stats.targetBytes=poolBytes(model.pools)+(model.layers?.size||0);
     stats.angles=model.materials.length;
     stats.poolSize=model.pools.length;
   }
@@ -522,8 +618,8 @@ function qualityRenderer(){
 
     const state=await warm();
     if(!state||unavailable)return {backend:'cpu',reason:unavailable};
-    const {device}=state,stats={upload:0};
-    const lighter=plan=>({...plan,samples:4,targets:64,materials:32,reduced:true});
+    const {device}=state,stats={upload:0,initMs:performance.now()-start};
+    const lighter=plan=>({...plan,samples:2,targets:48,materials:16,reduced:true});
     if(opts.boost&&cached?.scene===scene&&cached.boost?.reduced)opts={...opts,boost:lighter(opts.boost)};
     let memoryPressure=false;
     try{
@@ -533,6 +629,16 @@ function qualityRenderer(){
       const samples=(opts.dual?width:width*2)<=device.limits.maxTextureDimension2D?2:ss;
       try{await paint(state,scene,opts,width,top,samples,ctx,job,stats)}
       catch(error){problem=error}
+      finally{
+        const current=cached;
+        if(current?.pools.length){
+          clearTimeout(current.idle);
+          // Export buffers are dead before PNG encoding starts. Preview
+          // buffers survive only a short burst of consecutive edits.
+          if(!job||job.dropModel){discardTargets(current);stats.targetBytes=0}
+          else current.idle=setTimeout(()=>discardTargets(current),500);
+        }
+      }
       const invalid=await device.popErrorScope(),oom=await device.popErrorScope();
       memoryPressure=!!oom||/out.of.memory|failed to allocate|allocation failed/i.test(problem?.message||state.error);
       if(invalid||oom||problem||state.error)throw Error(invalid?.message||oom?.message||problem?.message||state.error);

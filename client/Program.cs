@@ -16,12 +16,12 @@ using Microsoft.Web.WebView2.WinForms;
 [assembly: AssemblyTitle("方映投影渲染器")]
 [assembly: AssemblyProduct("方映")]
 [assembly: AssemblyDescription("离线 Litematic 投影渲染器")]
-[assembly: AssemblyVersion("1.6.2.0")]
-[assembly: AssemblyFileVersion("1.6.2.0")]
+[assembly: AssemblyVersion("1.6.6.0")]
+[assembly: AssemblyFileVersion("1.6.6.0")]
 
 internal static class Program
 {
-    public const string Title="方映 1.6.2 · 投影渲染器";
+    public const string Title="方映 1.6.6 · 投影渲染器";
     static readonly Dictionary<string,Assembly> Binaries=new Dictionary<string,Assembly>();
     public static bool Smoke;
     public static string Root,InputFile;
@@ -123,6 +123,7 @@ internal sealed class StudioWindow:Form
         try{File.WriteAllText(PreferenceFile,selection,Encoding.ASCII);}
         catch(Exception e){Program.Log("Settings write: "+e.Message);}
     }
+    static bool SmokeFast { get {return Program.Smoke && Environment.GetEnvironmentVariable("FY_SMOKE_FAST")=="1";} }
     static string ReadSettings()
     {
         try{
@@ -234,6 +235,7 @@ internal sealed class StudioWindow:Form
     readonly PerfSampler sampler=new PerfSampler();
     bool sampling;
     int lastSample;
+    readonly System.Diagnostics.Stopwatch uiSampleClock=new System.Diagnostics.Stopwatch();
     int smokeWidth=1024;
     async void SampleUsage(object sender,EventArgs args)
     {
@@ -247,9 +249,13 @@ internal sealed class StudioWindow:Form
             foreach(var item in Core.Environment.GetProcessInfos())ids.Add((int)item.ProcessId);
             var msg=await Task.Run(()=>sampler.Sample(ids));
             if(msg==null||exiting||IsDisposed||Core.Source!=MainPage)return;
+            // Extra diagnostic samples belong to the isolated log. Keep
+            // UI updates at normal cadence even during the memory check.
+            if(Program.Smoke)Program.Log(msg);
+            if(sampleTimer.Interval<1000&&uiSampleClock.IsRunning&&uiSampleClock.ElapsedMilliseconds<1000)return;
             Core.PostWebMessageAsJson(msg);
+            uiSampleClock.Restart();
             lastSample++;
-            if(Program.Smoke&&(lastSample==2||lastSample%10==0))Program.Log(msg);
         }catch(Exception ex){
             if(lastSample==0)Program.Log("Usage sampling unavailable: "+ex.Message);
         }finally{sampling=false;}
@@ -293,6 +299,9 @@ internal sealed class StudioWindow:Form
             var options=new CoreWebView2EnvironmentOptions(customSchemeRegistrations:new List<CoreWebView2CustomSchemeRegistration>{scheme});
             // Older clients use a different WebView environment (no local
             // scheme). Do not compete for their running browser process.
+            // Smoke checks have their own temporary profile. Test the same
+            // preference file and bridge used when upgrading a desktop client.
+            if(SmokeFast)SaveSettings("fast|off");
             string preferences=ReadSettings();
             var env=await CoreWebView2Environment.CreateAsync(null,Path.Combine(Program.Root,"Profile-Local"),options);
             if(IsDisposed)return;
@@ -542,27 +551,66 @@ internal sealed class StudioWindow:Form
         if(ReadSettings()!="auto|on")throw new Exception("客户端偏好重置失败");
         Program.Log("Saved and restored preferences in isolated test profile");
     }
+    async Task CheckTextDisplays()
+    {
+        string ready="!busy && !updatingTiles && "+StableCheck;
+        string visible="source.textCount>0 && scene.textCount===source.textCount && opt.textDisplays && "+
+          "!$('textDisplayLine').hidden && $('textDisplays').checked && !scene.skipped.includes('minecraft:text_display')";
+        if(await Core.ExecuteScriptAsync(visible)!="true")throw new Exception("文字展示实体总数不符");
+        Program.Log("Text display check: "+await Core.ExecuteScriptAsync(
+            "[source.textCount,scene.textCount,scene.entities,scene.instances,scene.faceCount,scene.skipped,window.__fyRenderer.backend]"));
+        await Core.ExecuteScriptAsync("window.__fyRegular=scene.entities-scene.textCount;window.__fyBlocks=scene.count;$('textDisplays').click()");
+        if(!await Poll(ready+" && !opt.textDisplays && !scene.textCount && scene.entities===__fyRegular && scene.count===__fyBlocks"))
+            throw new Exception("隐藏文字展示实体失败");
+        await Core.ExecuteScriptAsync("$('textDisplays').click()");
+        if(!await Poll(ready+" && "+visible+" && "+PixelsCheck))
+            throw new Exception("恢复文字展示实体失败");
+        await Core.ExecuteScriptAsync("$('textBackground').click()");
+        if(!await Poll(ready+" && "+visible+" && !opt.textBackground && "+PixelsCheck))
+            throw new Exception("隐藏文字背景失败");
+        if(Environment.GetEnvironmentVariable("FY_SMOKE_INK")!="1"){
+            await Core.ExecuteScriptAsync("$('textBackground').click()");
+            if(!await Poll(ready+" && "+visible+" && opt.textBackground && "+PixelsCheck))
+                throw new Exception("恢复文字背景失败");
+        }
+        Program.Log("Text display toggle OK, background "+await Core.ExecuteScriptAsync("!!opt.textBackground"));
+    }
     async Task CheckDisplays()
     {
         string ready="!busy && !updatingTiles && "+StableCheck;
         if(await Core.ExecuteScriptAsync(@"(()=>{
           window.__fySelected=analysis.displayMaterials[0];
-          return !source.displaySets&&source.displayCount===scene.displays&&
+          const counted=source.blocks.length;
+          const labels=Array.from($('details').querySelectorAll('dt'));
+          const actual=labels.find(t=>t.textContent==='实际普通方块');
+          const countOK=counted===source.totalBlocks||(
+            actual?.nextElementSibling?.textContent===fmt(counted)&&$('stats').textContent.includes(fmt(counted)+' 普通方块'));
+          return countOK&&!source.displaySets&&source.displayCount===scene.displays&&
             source.entityCount===source.entities.length&&!$('displayLine').hidden&&
             analysis.displayMaterials.reduce((s,m)=>s+m.n,0)===source.displayCount;
         })()")!="true")throw new Exception("展示实体总数不符");
-        await Core.ExecuteScriptAsync("$('displayType').value=__fySelected.b.name;$('displayType').onchange()");
+        if(await Core.ExecuteScriptAsync("analysis.displayMaterials.length===1")=="true"){
+            if(await Core.ExecuteScriptAsync("$('displayFilter').hidden && __fySelected.n===source.displayCount && !opt.displayType")!="true")
+                throw new Exception("单一展示材质的数量或筛选状态不符");
+            Program.Log("Single display material: "+await Core.ExecuteScriptAsync("[__fySelected.b.name,__fySelected.n]"));
+        }else{
+            await Core.ExecuteScriptAsync("$('displayType').value=__fySelected.b.name;$('displayType').onchange()");
+            if(!await Poll(ready)||await Core.ExecuteScriptAsync(
+                "scene.displays===__fySelected.n && opt.displayType===__fySelected.b.name && !$('save').disabled")!="true")
+                throw new Exception("展示材质筛选不符");
+            Program.Log("Selected display material: "+await Core.ExecuteScriptAsync(
+                "[opt.displayType,scene.displays,source.displayCount,scene.displayMode,window.__fyRenderer.backend]"));
+            await Core.ExecuteScriptAsync("$('displayType').value='';$('displayType').onchange()");
+            if(!await Poll(ready)||await Core.ExecuteScriptAsync("scene.displays===source.displayCount")!="true")
+                throw new Exception("未恢复全部材质");
+        }
+        await Core.ExecuteScriptAsync(@"(()=>{
+          const region=source.regions.find(r=>r.entityMin&&r.entityMax);
+          window.__fySlice=region?Math.floor((region.entityMin[0]+region.entityMax[0])/2):0;
+          updateScene({cutAxis:'x',cutMode:'only',cut:__fySlice});
+        })()");
         if(!await Poll(ready)||await Core.ExecuteScriptAsync(
-            "scene.displays===__fySelected.n && opt.displayType===__fySelected.b.name && !$('save').disabled")!="true")
-            throw new Exception("展示材质筛选不符");
-        Program.Log("Selected display material: "+await Core.ExecuteScriptAsync(
-            "[opt.displayType,scene.displays,source.displayCount,scene.displayMode,window.__fyRenderer.backend]"));
-        await Core.ExecuteScriptAsync("$('displayType').value='';$('displayType').onchange()");
-        if(!await Poll(ready)||await Core.ExecuteScriptAsync("scene.displays===source.displayCount")!="true")
-            throw new Exception("未恢复全部材质");
-        await Core.ExecuteScriptAsync("updateScene({cutAxis:'x',cutMode:'only',cut:0})");
-        if(!await Poll(ready)||await Core.ExecuteScriptAsync(
-            "scene.displays>0 && scene.displays<source.displayCount && opt.cut===0")!="true")
+            "scene.displays>0 && scene.displays<source.displayCount && opt.cut===__fySlice")!="true")
             throw new Exception("展示实体剖切失败");
         Program.Log("Display slice: "+await Core.ExecuteScriptAsync("[scene.displays,scene.count,scene.displayMode]"));
         await Core.ExecuteScriptAsync("updateScene({cut:null,cutAxis:'y',cutMode:'below'})");
@@ -706,7 +754,9 @@ internal sealed class StudioWindow:Form
         if(!args.IsSuccess){Finish(4,"无法载入本地投影界面。"+args.WebErrorStatus);return;}
         try{
             if(!sampleTimer.Enabled){
-                sampleTimer.Interval=1000;
+                // In an isolated memory check, catch short allocations during
+                // PNG export. The interactive sampling interval remains 1 s.
+                sampleTimer.Interval=Program.Smoke&&Environment.GetEnvironmentVariable("FY_SMOKE_MEMORY")=="1"?100:1000;
                 sampleTimer.Tick+=SampleUsage;
                 sampleTimer.Start();
                 SampleUsage(this,EventArgs.Empty);
@@ -744,6 +794,11 @@ internal sealed class StudioWindow:Form
             if(!await Poll(StableCheck)){Finish(5,"高清预览未完成");return;}
             if(!await Poll(PixelsCheck)){Finish(5,"画布无像素");return;}
             Program.Log("Stable canvas pixels OK");
+            if(SmokeFast){
+                string ok=await Core.ExecuteScriptAsync("studioPrefs.mode==='fast' && !studioPrefs.nav && document.getElementById('cacheMode').value==='fast'");
+                if(ok!="true"||ReadSettings()!="fast|off")throw new Exception("极速模式偏好恢复失败");
+                Program.Log("Fast preference restored in client");
+            }
             Program.Log("Load profile and first view: "+await Core.ExecuteScriptAsync("[scene.profile,window.__fyRenderer]"));
             if(Program.Smoke&&Environment.GetEnvironmentVariable("FY_SMOKE_OPEN")=="1"){
                 Finish(0,"Startup and first HD image validated");return;
@@ -767,6 +822,7 @@ internal sealed class StudioWindow:Form
                 if(!String.IsNullOrEmpty(oversize))await CheckReadGuards(oversize);
                 if(Environment.GetEnvironmentVariable("FY_SMOKE_LAYERS")=="1")await CheckRepeatedLayers();
                 if(Environment.GetEnvironmentVariable("FY_SMOKE_DISPLAYS")=="1")await CheckDisplays();
+                if(Environment.GetEnvironmentVariable("FY_SMOKE_TEXT")=="1")await CheckTextDisplays();
                 if(Environment.GetEnvironmentVariable("FY_SMOKE_GRID")=="1")await CheckGrid();
                 if(Environment.GetEnvironmentVariable("FY_SMOKE_MOTION")=="1")await CheckMotion();
                 if(Environment.GetEnvironmentVariable("FY_SMOKE_CAMERA")=="1")await CheckCamera();
@@ -793,6 +849,10 @@ internal sealed class StudioWindow:Form
                         await Core.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png,menu);
                     await Core.ExecuteScriptAsync("document.getElementById('zoomPick').click()");
                 }
+                if(Environment.GetEnvironmentVariable("FY_SMOKE_TRANSPARENT")=="1"){
+                    await Core.ExecuteScriptAsync("document.querySelector('[data-bg=transparent]').click()");
+                    if(!await Poll(StableCheck+" && opt.bg==='transparent'"))throw new Exception("无法切换透明背景");
+                }
                 int requestedWidth;
                 if(Int32.TryParse(Environment.GetEnvironmentVariable("FY_SMOKE_WIDTH"),out requestedWidth)
                     && (requestedWidth==2048||requestedWidth==4096||requestedWidth==8192))smokeWidth=requestedWidth;
@@ -804,6 +864,14 @@ internal sealed class StudioWindow:Form
                 await Task.Delay(200);
                 using(var shot=File.Create(Path.Combine(Program.Root,"monitor.png")))
                     await Core.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png,shot);
+                if(Environment.GetEnvironmentVariable("FY_SMOKE_MEMORY")=="1"){
+                    Program.Log("Dedicated VRAM panel sample peak: "+await Core.ExecuteScriptAsync(
+                        "document.getElementById('vramPeak').textContent"));
+                    if(await Core.ExecuteScriptAsync(
+                        "document.getElementById('resetVramPeak').click();document.getElementById('vramPeak').textContent==='—'")!="true")
+                        throw new Exception("专用显存峰值重置失败");
+                    Program.Log("Peak reset OK");
+                }
                 await Core.ExecuteScriptAsync("document.getElementById('perfClose')?.click()");
             }
             await Core.ExecuteScriptAsync("document.getElementById('save').click()");

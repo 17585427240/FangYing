@@ -165,10 +165,8 @@ function faceShading(f,adj){
 function makeScene(lib,data,options){
   const {atlas,model,wires}=lib;
   const dynamic=new Map(),missing=new Set(),skipped=new Set();
-  const specials=makeSpecials((key,canvas)=>{
-    const {width:w,height:h}=canvas;
-    dynamic.set(key,{w,h,blend:false,rgba:canvas.getContext('2d').getImageData(0,0,w,h).data});
-  });
+  const simplified=new Set();
+  const specials=makeSpecials((key,texture)=>dynamic.set(key,texture),lib,simplified);
   const baked=new WeakMap(),shapeCache=new WeakMap(),signCache=new Map(),byName=new Map();
   const marks=new Map(),aoCache=new Map(),sameModel=new Map();
   let faceID=0;
@@ -212,6 +210,12 @@ function makeScene(lib,data,options){
       return shared;
     }
     let fs=b.name==='minecraft:redstone_wire'&&options.signal?wires(b.props):model(b.name,b.props);
+    // Some exported palettes use copper_slab without the cut_ prefix.
+    // Keep the original material ID and slab half in the source/statistics.
+    if(!fs.length&&b.name==='minecraft:copper_slab'&&atlas.has('block/copper_block')){
+      fs=model('minecraft:cut_copper_slab',b.props).map(f=>({...f,tex:'block/copper_block'}));
+      if(fs.length)simplified.add('非标准 copper_slab 使用铜材质台阶模型');
+    }
     if(!fs.length || b.name==='minecraft:bell' || /(?:_sign|_banner|_head|_skull|_bed|_shulker_box|:shulker_box|:water|:lava)$/.test(b.name)){
       let sp=specials.block(b,fs);
       if(sp?.length){
@@ -262,8 +266,44 @@ function makeScene(lib,data,options){
   }
   // Both the regular and tiled builders share the same model, entity and
   // occlusion caches. The latter supplies one padded volume at a time.
-  const kinds=[],batches=[],tables=new WeakMap();
-  if(data.compilerOnly)return {base,variantFor,bake,specials,kinds,skip,missing,skipped};
+  const kinds=[],batches=[],tables=new WeakMap(),entityModels=new Map();
+  let entityFaces=0,textCompiler;
+  function entityVariant(e,lookup){
+    if(e.name==='minecraft:text_display'){
+      textCompiler??=makeTextCompiler(variantFor,simplified,data,options.textBackground!==false);
+      return textCompiler(e);
+    }
+    // Only minecarts use the block below their origin. In an entity hall
+    // thousands of unrelated lookups used to decompress neighbourhoods.
+    let rail;
+    if(e.name.endsWith('minecart')){
+      const x=Math.floor(e.x),y=Math.floor(e.y),z=Math.floor(e.z);
+      rail=lookup(x,y,z);
+      if(!rail?.name.endsWith('rail'))rail=lookup(x,y-1,z);
+    }
+    let key=specials.entityKey(e,rail);
+    if(entityModels.has(key))return entityModels.get(key);
+    // Random floating-point poses can otherwise turn every placement
+    // into a full mesh. Preserve all placements and reuse a bounded set
+    // of poses only after the distinct-geometry budget is reached.
+    if(entityFaces>=96000&&e.name==='minecraft:armor_stand'){
+      const n=e.nbt||{},angle=Number(n.Rotation?.[0])||0;
+      const yaw=((Math.round(angle/5)*5)%360+360)%360;
+      e={...e,nbt:{Rotation:[yaw,0],ShowArms:!!(n.ShowArms??n.show_arms),Small:!!(n.Small??n.small),
+        Invisible:!!(n.Invisible??n.invisible),NoBasePlate:!!(n.NoBasePlate??n.no_base_plate)}};
+      key=specials.entityKey(e);
+      simplified.add('大量不同姿态的盔甲架已合并为相近朝向');
+      if(entityModels.has(key))return entityModels.get(key);
+    }
+    const fs=specials.entity(e,rail);
+    if(!fs){skipped.add(e.name);return null}
+    if(!fs.length)return null;
+    const variant=variantFor({faces:fs.map(f=>bake(f))},0);
+    entityFaces+=fs.length;
+    entityModels.set(key,variant);
+    return variant;
+  }
+  if(data.compilerOnly)return {base,variantFor,entityVariant,bake,specials,kinds,skip,missing,skipped,simplified};
   const blocks=data.blocks;
   let lx=Infinity,ly=Infinity,lz=Infinity,hx=-Infinity,hy=-Infinity,hz=-Infinity;
   for(const b of blocks){
@@ -305,6 +345,11 @@ function makeScene(lib,data,options){
     }
     const i=mb.used++,j=i*3;
     mb.xyz[j]=b.x;mb.xyz[j+1]=b.y;mb.xyz[j+2]=b.z;mb.ids[i]=shape.motionId;
+    if(variant.textDisplay){
+      const n=variant.faces[0].textRun?.count||1;
+      (mb.texts??=new Uint16Array(mb.limit))[i]=n;
+      mb.extra=(mb.extra||0)+n-1;mb.textCount=(mb.textCount||0)+n;
+    }
     mb.whole[i]=variant.id;mb.top[i]=topVariant.id;mb.adj[i]=adj;
     mb.lo=Math.min(mb.lo,b.y);mb.hi=Math.max(mb.hi,b.y);motion.count++;
   }
@@ -368,25 +413,33 @@ function makeScene(lib,data,options){
     if(x<lx||x>hx||y<ly||y>hy||z<lz||z>hz)return null;
     return blocks[Math.abs(at(index(x,y,z)))-1];
   }
-  const entityModels=new Map();
-  if(options.entities)for(const e of data.entities){
+  let textCount=0,textRadius=0;
+  if(options.entities||options.textDisplays)for(const e of data.entities){
+    if(e.name==='minecraft:text_display'?options.textDisplays===false:!options.entities)continue;
     if(!selected(e)||!Number.isFinite(e.x+e.y+e.z)||Math.max(Math.abs(e.x),Math.abs(e.y),Math.abs(e.z))>1e9)continue;
-    const x=Math.floor(e.x),y=Math.floor(e.y),z=Math.floor(e.z);
-    let rail=blockAt(x,y,z);
-    if(!rail?.name.endsWith('rail'))rail=blockAt(x,y-1,z);
-    const key=JSON.stringify([e.name,e.nbt?.Rotation,rail?.props?.shape]);
-    let variant=entityModels.get(key);
-    if(!variant){
-      const fs=specials.entity(e,rail);
-      if(!fs?.length){skipped.add(e.name);continue}
-      variant=variantFor({faces:fs.map(f=>bake(f))},0);
-      entityModels.set(key,variant);
+    const variant=entityVariant(e,blockAt);
+    if(!variant)continue;
+    // Keep distant entity-only selections close to the GPU's local origin.
+    if(!count){
+      lx=Math.min(lx,e.x);ly=Math.min(ly,e.y);lz=Math.min(lz,e.z);
+      hx=Math.max(hx,e.x);hy=Math.max(hy,e.y);hz=Math.max(hz,e.z);
     }
-    append(e,variant,0,true);remember(e,variant,true,variant,variant,0);entities++;
+    append(e,variant,0,true);entities++;
+    if(variant.textDisplay)textCount++;
+  }
+  for(const batch of batches)if(batch.entity){
+    if(textCount){
+      const {removed,radius}=compactTextBatch(batch,kinds);
+      textRadius=Math.max(textRadius,radius);instances-=removed;faceCount-=removed;
+    }
+    if(motion)for(let i=0,j=0;i<batch.used;i++,j+=3){
+      const v=kinds[batch.ids[i]];
+      remember({x:batch.xyz[j],y:batch.xyz[j+1],z:batch.xyz[j+2]},v,true,v,v,0);
+    }
   }
   const mid=Number.isFinite(lx)?[(lx+hx)/2,(ly+hy)/2,(lz+hz)/2]:[0,0,0];
-  if(motion)motion.mid=mid;
-  return {batches,kinds,mid,instances,faceCount,count,entities,missing:[...missing],skipped:[...skipped],nonGeometry,motion};
+  if(motion){motion.mid=mid;motion.textRadius=textRadius;motion.textCount=textCount}
+  return {batches,kinds,mid,instances,faceCount,count,entities,textCount,textRadius,missing:[...missing],skipped:[...skipped],simplified:[...simplified],nonGeometry,motion};
 }
 
 // When slicing at an integer Y, only neighbours directly above the new
@@ -394,7 +447,7 @@ function makeScene(lib,data,options){
 function sliceScene(full,cut){
   if(cut==null||!full.motion)return full;
   const batches=[],kinds=full.kinds;
-  let count=0,entities=0,instances=0,faceCount=0;
+  let count=0,entities=0,textCount=0,instances=0,faceCount=0;
   let lx=Infinity,ly=Infinity,lz=Infinity,hx=-Infinity,hy=-Infinity,hz=-Infinity;
   for(const b of full.motion.batches){
     if(b.lo>=cut+1)continue;
@@ -403,8 +456,11 @@ function sliceScene(full,cut){
     for(let i=0,j=0;i<b.used;i++,j+=3){
       const y=b.xyz[j+1];
       if(y>=cut+1)continue;
-      if(b.entity)entities++;else{
-        count++;
+      if(b.entity){
+        const kind=kinds[b.whole[i]],n=kind?.faces[0]?.textRun?.count||1;
+        entities+=n;if(kind?.textDisplay)textCount+=n;
+      }else count++;
+      if(!b.entity||!count){
         lx=Math.min(lx,b.xyz[j]);ly=Math.min(ly,y);lz=Math.min(lz,b.xyz[j+2]);
         hx=Math.max(hx,b.xyz[j]);hy=Math.max(hy,y);hz=Math.max(hz,b.xyz[j+2]);
       }
@@ -418,7 +474,7 @@ function sliceScene(full,cut){
     if(used)batches.push({xyz,ids,bits,used,entity:b.entity});
     instances+=used;
   }
-  const mid=count?[(lx+hx)/2,(ly+hy)/2,(lz+hz)/2]:[0,0,0];
-  return {batches,kinds,mid,instances,faceCount,count,entities,motion:full.motion,
-    missing:full.missing,skipped:full.skipped,nonGeometry:full.nonGeometry};
+  const mid=count||entities?[(lx+hx)/2,(ly+hy)/2,(lz+hz)/2]:[0,0,0];
+  return {batches,kinds,mid,instances,faceCount,count,entities,textCount,textRadius:full.textRadius,motion:full.motion,
+    missing:full.missing,skipped:full.skipped,simplified:full.simplified,nonGeometry:full.nonGeometry};
 }

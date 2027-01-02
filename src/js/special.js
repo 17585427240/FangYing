@@ -1,5 +1,5 @@
 // Block entities and fluid surfaces that have no complete JSON block model.
-globalThis.makeSpecials = function makeSpecials(registerTexture) {
+globalThis.makeSpecials = function makeSpecials(registerTexture,lib,simplified) {
   'use strict';
   const dye = {
     white:0xf9fffe,orange:0xf9801d,magenta:0xc74ebd,light_blue:0x3ab3da,
@@ -9,7 +9,10 @@ globalThis.makeSpecials = function makeSpecials(registerTexture) {
   };
   const components = n => [n >> 16, (n >> 8) & 255, n & 255];
   const ns = a => a.name.replace(/^minecraft:/, '');
-  const textCache = new Map();
+  const textCache = new Map(), textCanvases = new Map(), plainLines=new Map();
+  // Keep the old upper bound on pixel storage, but charge by visible ink.
+  let textPixels=0;
+  const pixelLimit=1024*208*104;
   const tau = Math.PI * 2;
   const angle = face => ({south:0,west:1,north:2,east:3}[face] || 0) * tau / 4;
   const finite = n => Number.isFinite(+n) ? +n : 0;
@@ -59,42 +62,77 @@ globalThis.makeSpecials = function makeSpecials(registerTexture) {
     }
     return String(item).replace(/§[a-fk-or0-9]/ig,'');
   }
-  function textPlane(out, data, face, bounds, hanging) {
-    if (!Array.isArray(data?.messages) || !registerTexture) return;
-    if (typeof document==='undefined' && typeof OffscreenCanvas==='undefined') return;
-    const lines = data.messages.slice(0,4).map(v => componentText(v).slice(0,96));
-    if (!lines.some(s => s.trim())) return;
-    const glow = !!data.has_glowing_text;
-    const color = dye[data.color] ?? dye.black;
-    const key = JSON.stringify([lines,color,glow,hanging]);
-    let texture = textCache.get(key);
-    if (texture === undefined) {
-      if (textCache.size >= 1024) return;
-      const width=hanging ? 148 : 208;
-      const canvas=typeof document==='undefined' ? new OffscreenCanvas(width,104)
-        : Object.assign(document.createElement('canvas'),{width,height:104});
-      const ctx = canvas.getContext('2d');
+  // One reusable scratch canvas for each board width. Identical lines can
+  // share a texture even when the other three lines or the facing differ.
+  function ink(line,color,glow,width) {
+    const key=JSON.stringify([line,color,glow,width]);
+    if(textCache.has(key))return textCache.get(key);
+    if(textCache.size>=65536||textPixels>=pixelLimit){simplified?.add('部分告示牌文字超出贴图预算');return}
+    const height=44, center=height/2;
+    let ctx=textCanvases.get(width);
+    if(!ctx){
+      const canvas=typeof document==='undefined' ? new OffscreenCanvas(width,height)
+        : Object.assign(document.createElement('canvas'),{width,height});
+      ctx=canvas.getContext('2d',{willReadFrequently:true});
       ctx.font = 'bold 19px "Microsoft YaHei", "Noto Sans CJK SC", sans-serif';
       ctx.textAlign='center';
       ctx.textBaseline='middle';
-      const rgb = components(color);
-      ctx.fillStyle = 'rgb('+rgb.map(c => Math.round(c*(glow?1:.44))).join(',')+')';
-      ctx.strokeStyle = color === dye.black ? '#ececec' : 'rgba(12,12,12,.74)';
       ctx.lineWidth = 2.2;
-      lines.forEach((s,i) => {
-        const pos = [s,canvas.width*.5,19+i*22,canvas.width-12];
-        if (glow) ctx.strokeText(...pos);
-        ctx.fillText(...pos);
-      });
-      texture='custom/sign_'+textCache.size;
-      registerTexture(texture,canvas);
-      textCache.set(key,texture);
+      textCanvases.set(width,ctx);
+    }else ctx.clearRect(0,0,width,height);
+    ctx.fillStyle='rgb('+components(color).map(c=>Math.round(c*(glow?1:.44))).join(',')+')';
+    ctx.strokeStyle=color===dye.black?'#ececec':'rgba(12,12,12,.74)';
+    if(glow)ctx.strokeText(line,width/2,center,width-12);
+    ctx.fillText(line,width/2,center,width-12);
+    const pixels=ctx.getImageData(0,0,width,height).data;
+    let x0=width,y0=height,x1=0,y1=0;
+    for(let y=0,p=3;y<height;y++)for(let x=0;x<width;x++,p+=4){
+      if(!pixels[p])continue;
+      if(x<x0)x0=x;if(x>=x1)x1=x+1;
+      if(y<y0)y0=y;if(y>=y1)y1=y+1;
     }
-    const ext = bounds.slice();
-    ext[2] -= .018;
-    ext[5] += .018;
-    box(out,texture,ext,{[face]:fullUV});
-    if (glow) out[out.length-1].shade=false;
+    if(x1<=x0||y1<=y0){textCache.set(key,null);return}
+    const w=x1-x0,h=y1-y0;
+    if(textPixels+w*h>pixelLimit){textPixels=pixelLimit;simplified?.add('部分告示牌文字超出贴图预算');return}
+    const rgba=new Uint8ClampedArray(w*h*4);
+    for(let y=0;y<h;y++){
+      const p=((y+y0)*width+x0)*4;
+      rgba.set(pixels.subarray(p,p+w*4),y*w*4);
+    }
+    const texture='custom/sign_'+textCache.size;
+    const rect={texture,x0,x1,y0:y0-center,y1:y1-center,planes:new Map()};
+    registerTexture(texture,{w,h,blend:false,rgba});
+    textPixels+=w*h;
+    textCache.set(key,rect);
+    return rect;
+  }
+  function textPlane(out, data, face, bounds, hanging, yaw) {
+    if (!Array.isArray(data?.messages) || !registerTexture) return;
+    if (typeof document==='undefined' && typeof OffscreenCanvas==='undefined') return;
+    const glow=!!data.has_glowing_text,color=dye[data.color]??dye.black;
+    const width=hanging?148:208, back=face==='north';
+    const [x,,z,X,Y,Z]=bounds,dx=(X-x)/width,dy=(Y-bounds[1])/104;
+    for(let i=0;i<Math.min(4,data.messages.length);i++){
+      const message=data.messages[i];
+      let line=plainLines.get(message);
+      if(line===undefined){
+        line=componentText(message).slice(0,96);
+        if(typeof message==='string'&&message.length<256&&plainLines.size<8192)plainLines.set(message,line);
+      }
+      if(!line.trim())continue;
+      const t=ink(line,color,glow,width);
+      if(!t)continue;
+      const slot=[i,face,yaw,Y,z].join('|'),hit=t.planes.get(slot);
+      if(hit){out.push(hit);continue}
+      const base=19+i*22,top=base+t.y0,bottom=base+t.y1;
+      const left=back?X-t.x1*dx:x+t.x0*dx,right=back?X-t.x0*dx:x+t.x1*dx;
+      const ext=[left,Y-Math.min(bottom,104)*dy,z-.018,right,Y-Math.max(top,0)*dy,Z+.018];
+      const uv=[0,Math.max(0,-top)/(bottom-top),1,1-Math.max(0,bottom-104)/(bottom-top)];
+      const plane=box([],t.texture,ext,{[face]:uv});
+      if(glow)plane[0].shade=false;
+      rotate(plane,yaw);
+      t.planes.set(slot,plane[0]);out.push(plane[0]);
+    }
   }
   function sign(name,props,nbt,model) {
     const wall=name.includes('_wall_'), hanging=name.includes('_hanging_');
@@ -133,9 +171,10 @@ globalThis.makeSpecials = function makeSpecials(registerTexture) {
         all:[2,16,4,30],up:[2,14,4,16],down:[4,14,6,16]
       },64,32);
     }
-    textPlane(out,nbt?.front_text || {messages:[1,2,3,4].map(i=>nbt?.['Text'+i]),color:nbt?.Color,has_glowing_text:nbt?.GlowingText},'south',bounds,hanging);
-    textPlane(out,nbt?.back_text,'north',bounds,hanging);
-    rotate(out, wall ? angle(props.facing) : finite(props.rotation)*tau/16);
+    const yaw=wall?angle(props.facing):finite(props.rotation)*tau/16;
+    rotate(out,yaw);
+    textPlane(out,nbt?.front_text || {messages:[1,2,3,4].map(i=>nbt?.['Text'+i]),color:nbt?.Color,has_glowing_text:nbt?.GlowingText},'south',bounds,hanging,yaw);
+    textPlane(out,nbt?.back_text,'north',bounds,hanging,yaw);
     return model?.length ? model.concat(out) : out;
   }
 
@@ -330,7 +369,100 @@ globalThis.makeSpecials = function makeSpecials(registerTexture) {
     return out;
   }
 
+  const frameNames=['down','up','north','south','west','east'];
+  function frameState(n){
+    const face=n.Facing??n.facing,item=n.Item??n.item;
+    const dir=frameNames.includes(face)?face:(Number.isInteger(face)&&frameNames[face]||'north');
+    const held=typeof item?.id==='string'&&(item.count??item.Count??1)>0?item.id:'';
+    return [dir,held,finite(n.ItemRotation??n.item_rotation)&7,!!(n.Invisible??n.invisible)];
+  }
+  function entityKey(e,rail){
+    const n=e.nbt||{};
+    if(e.name==='minecraft:armor_stand')return JSON.stringify([e.name,n.Rotation?.[0],n.ShowArms??n.show_arms,
+      n.Small??n.small,n.NoBasePlate??n.no_base_plate,n.Invisible??n.invisible,n.Pose??n.pose]);
+    if(e.name==='minecraft:item_frame'||e.name==='minecraft:glow_item_frame'){
+      const [dir,item,turn,hidden]=frameState(n),icon=frameIcon(item);
+      if(item&&!icon)simplified?.add('部分展示框内物品无可用图标');
+      return JSON.stringify([e.name,dir,icon,icon?turn:0,hidden,item==='minecraft:filled_map']);
+    }
+    return JSON.stringify([e.name,n.Rotation,rail?.props?.shape]);
+  }
+  function armorStand(n){
+    if(n.Invisible??n.invisible)return [];
+    simplified?.add('盔甲架使用静态模型，未含穿戴装备');
+    const out=[],wood='block/stripped_oak_log',pose=n.Pose||n.pose||{};
+    function part(name,alias,pivot,boxes){
+      const start=out.length;
+      for(const b of boxes)box(out,wood,b);
+      const p=pose[name]||pose[alias];
+      if(!Array.isArray(p))return;
+      const [a,b,c]=[0,1,2].map(i=>finite(p[i])*tau/360);
+      const ca=Math.cos(a),sa=Math.sin(a),cb=Math.cos(b),sb=Math.sin(b),cc=Math.cos(c),sc=Math.sin(c);
+      const [X,Y,Z]=pivot.map(v=>v/16);
+      for(let i=start;i<out.length;i++)for(const v of out[i].p){
+        const x=v[0]-X,y=v[1]-Y,z=v[2]-Z;
+        const h=y*ca+z*sa,t=z*ca-y*sa,u=x*cb-t*sb;
+        v[0]=X+u*cc-h*sc;v[1]=Y+h*cc+u*sc;v[2]=Z+x*sb+t*cb;
+      }
+    }
+    if(!(n.NoBasePlate??n.no_base_plate))box(out,'block/smooth_stone',[-6,0,-6,6,1,6]);
+    part('LeftLeg','left_leg',[2,12,0],[[1,1,-1,3,12,1]]);
+    part('RightLeg','right_leg',[-2,12,0],[[-3,1,-1,-1,12,1]]);
+    part('Body','body',[0,23,0],[[-4,11,-1,4,13,1],[-3,13,-1,-1,22,1],[1,13,-1,3,22,1],[-6,22,-1.5,6,25,1.5]]);
+    if(n.ShowArms??n.show_arms){
+      part('LeftArm','left_arm',[5,23,0],[[4,11,-1,6,22,1]]);
+      part('RightArm','right_arm',[-5,23,0],[[-6,11,-1,-4,22,1]]);
+    }
+    part('Head','head',[0,25,0],[[-1,25,-1,1,31,1]]);
+    if(n.Small??n.small)for(const f of out)for(const v of f.p)for(let k=0;k<3;k++)v[k]*=.5;
+    return rotate(out,finite(n.Rotation?.[0])*tau/360,0);
+  }
+  // The local block atlas has frame models but no item sprites. Use an
+  // original faceted gem for diamonds and flat atlas icons for block items.
+  let gem;
+  function frameIcon(id){
+    if(!id||id.includes(':')&&!id.startsWith('minecraft:'))return;
+    const name=id.replace(/^minecraft:/,'');
+    for(const k of ['item/'+name,'block/'+name,'block/'+name+'_side'])if(lib?.atlas.has(k))return k;
+    if(name!=='diamond'||!registerTexture)return;
+    if(gem)return gem;
+    const rgba=new Uint8ClampedArray(16*16*4);
+    for(let y=1;y<15;y++)for(let x=1;x<15;x++){
+      const d=Math.abs(x-7.5),half=y<6?2+y:7-(y-6)*.79;
+      if(d>half)continue;
+      const color=d>half-1||y===1?0x124c61:y<6?(x<7?0xdaffff:0x75ede4):
+        y===6?0x91fff4:d<half*.46?0x41d9d4:x<8?0x21adbb:0x137f9d;
+      rgba.set([...components(color),255],(y*16+x)*4);
+    }
+    gem='custom/frame_gem';registerTexture(gem,{w:16,h:16,blend:false,rgba});return gem;
+  }
+  function itemFrame(e){
+    const [dir,item,turn,hidden]=frameState(e.nbt||{}),out=[];
+    if(!hidden){
+      // The cached block model is north-facing and centred at z=15.5/16.
+      // Clone vertices before applying entity transforms.
+      for(const f of lib.model(e.name,{map:String(item==='minecraft:filled_map')})){
+        out.push({...f,p:f.p.map(([x,y,z])=>[x-.5,y-.5,z-15.5/16])});
+      }
+    }
+    const icon=frameIcon(item);
+    if(icon){
+      const fs=[];
+      box(fs,icon,[-4,-4,-.6,4,4,-.6],{north:fullUV});
+      out.push(...rotate(fs,0,0,turn*tau/8,0));
+      simplified?.add('展示框内物品使用简化图标');
+    }else if(item)simplified?.add('部分展示框内物品无可用图标');
+    if(e.name==='minecraft:glow_item_frame')for(const f of out)f.shade=false;
+    if(dir==='up'||dir==='down'){
+      const s=dir==='up'?1:-1;
+      for(const f of out)for(const v of f.p)[v[1],v[2]]=[-s*v[2],s*v[1]];
+      return out;
+    }
+    return rotate(out,angle(dir)-Math.PI,0);
+  }
   function entity(e,rail) {
+    if(e.name==='minecraft:armor_stand')return armorStand(e.nbt||{});
+    if(e.name==='minecraft:item_frame'||e.name==='minecraft:glow_item_frame')return itemFrame(e);
     const name=ns(e);
     if (!e.name.startsWith('minecraft:') || !/(?:^|_)minecart$/.test(name)) return null;
     const out=[],tex='entity/minecart/minecart';
@@ -370,5 +502,5 @@ globalThis.makeSpecials = function makeSpecials(registerTexture) {
     }
     return rotate(out,yaw,0,tilt,.31);
   }
-  return {block,entity,extra};
+  return {block,entity,entityKey,extra};
 };

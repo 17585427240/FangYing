@@ -12,7 +12,12 @@ function performanceMeter($){
     ['ram','内存','#f8cf83',memory],['vram','专用显存','#bcabfa',memory],['shared','共享显存','#9ed5e1',memory]
   ];
   let load=null,move=null,lastFrame=null,detail=null,opening=null,current=null,lastSample=null,nativeAt=null;
-  let lastMove=null,sequence=0;
+  let lastMove=null,sequence=0,vramPeak=null;
+  function resetPeak(){
+    vramPeak=null;
+    put('vramPeak','—');
+  }
+  $('resetVramPeak').onclick=resetPeak;
   const rows=[];
   for(const [key,name,color,format] of metrics){
     const row=document.createElement('div');row.className='meterRow';row.id='resource-'+key;
@@ -23,6 +28,11 @@ function performanceMeter($){
     rows.push({key,name,format,graph,el:row,history:[]});
   }
   function updateUsage(data,record){
+    const vram=data.app.vram;
+    if(record&&Number.isFinite(vram)&&vram>=0&&(vramPeak==null||vram>vramPeak)){
+      vramPeak=vram;
+      put('vramPeak',memory(vramPeak));
+    }
     for(const {key,format,el,history,graph} of rows){
       const a=data.app[key],b=data.system[key];
       if(record){history.push(a);if(history.length>30)history.shift()}
@@ -70,15 +80,15 @@ function performanceMeter($){
     const level=opt?.boost&&detail?.near&&opt.zoom>=2?detail.near:detail?.high;
     const note=scene?.repeat?'重复层加速 · '+fmt(scene.repeat)+' 层 · '+fmt(scene.tileCount)+' 个区段':
       scene?.gridCount?'体素追踪 · '+fmt(scene.tileCount)+' 个分块，去重后 '+fmt(scene.gridCount)+' 个':
-      scene?.displayMode==='sheet'?'展示实体分层渲染':scene?.displayMode==='overlap'?'重叠玻璃分层合成':
+      scene?.displayMode==='facing'?'展示实体遮挡计算':scene?.displayMode==='sheet'?'展示实体分层渲染':scene?.displayMode==='overlap'?'重叠玻璃分层合成':
       level?'移动 LOD · '+level.step+' 格 / 体素'+(detail.near?' · 近景 '+detail.near.step+' 格':''):'';
     $('motionLevel').hidden=!note;put('motionLevel',note);
     $('purgeMemory').disabled=busy;
     put('cacheTitle',(s.fast?'极速':'均衡')+' · '+s.files+' 个历史投影 · '+s.views+' 个视角');
     put('cacheUse','预览缓存 '+memory(s.frameBytes)+' · 回看 '+s.hits+' 次 · 恢复投影 '+s.restores+' 次');
     put('cacheBudget',s.guarded?'可用资源紧张，已释放历史缓存':s.fast?
-      '缓存预算　内存 '+memory(s.ram*1048576)+' · 显存 '+memory(s.video*1048576):'按需分配，空闲时回收渲染缓冲');
-    $('cacheBudget').title='按需使用的缓存目标，非进程总占用。'+(window.__fyMachine?.video?'驱动报告的最大独立显存约 '+memory(window.__fyMachine.video*1048576):'');
+      '内存预算 '+memory(s.ram*1048576)+' · 分块预算 '+s.targets+' MiB':'按需分块，空闲时回收渲染缓冲');
+    $('cacheBudget').title='分块预算仅用于高清颜色、深度、透明层和读回等临时缓冲。模型、驱动和窗口另计，实际用量见下方资源占用。';
   }
   function renderingDetails(){
     updateCache();
@@ -87,11 +97,16 @@ function performanceMeter($){
     put('hdName',!hd?'高清渲染':webgpu?'WebGPU 高清 · '+hd.ss**2+'× 采样':hd.cpuWorkers?'CPU 高清 · '+hd.cpuWorkers+' 线程':'CPU 高清');
     put('hdTime',!hd?'等待渲染':webgpu&&hd.gpuMs!=null?'高清 GPU '+duration(hd.gpuMs):
       hd.elapsed!=null?'绘制 '+duration(hd.elapsed):'本地渲染');
-    const desc=webgpu?[hd.adapter,'模型缓存 '+memory(hd.bytes),hd.reduced?'显存紧张，已缩小渲染分块':''].filter(Boolean).join(' · '):
+    const desc=webgpu?[hd.adapter,(hd.paged?'模型驻留 ':'模型 ')+memory(hd.bytes),
+      hd.viewPeakBytes&&['overlap','facing'].includes(hd.displayMode)?'单视角数据 '+memory(hd.viewPeakBytes):'',
+      hd.targetPeakBytes?'分块峰值 '+memory(hd.targetPeakBytes):'',
+      hd.reduced?'显存紧张，已缩小渲染分块':''].filter(Boolean).join(' · '):
       hd?.reason==='手动选择'?'已选择 CPU 兼容模式':hd?.reason?'已切换到 CPU · '+hd.reason:'';
     $('hdNote').hidden=!desc;
     put('hdNote',desc.length>105?desc.slice(0,102)+'…':desc);
-    $('hdNote').title=desc;
+    $('hdNote').title=webgpu?desc+'。'+(hd.paged?'压缩模型共 '+memory(hd.encodedBytes)+'，其中 '+hd.paged+' 页按需上传。':'')+
+      (hd.viewPeakBytes&&['overlap','facing'].includes(hd.displayMode)?'单视角数据包含视角索引及材质，显示本次最大一组。':'')+
+      '上次高清预览的 WebGPU 分配估算，整进程显存见下方。':desc;
     $('loadParts').hidden=p?.build==null&&fileInfo?.verified==null;
     if(fileInfo?.verified!=null){
       put('loadParts','内容核对 '+duration(fileInfo.verified)+' · 已复用当前模型');
@@ -189,7 +204,7 @@ function performanceMeter($){
   },160);
   return {
     updateCache,
-    startLoad(){opening={start:clock(),armed:false};refreshTimes()},
+    startLoad(){resetPeak();opening={start:clock(),armed:false};refreshTimes()},
     loaded(){
       if(opening)opening.armed=true;
       detail=current=move=lastFrame=lastMove=null;log.length=0;

@@ -89,7 +89,8 @@ function displayFaces(faces,m,texture){
 // the separating axis determines the depth order for every orthographic ray.
 function compileDisplays(data,options,base,variantFor,skip,skipped,place){
   const packed=data.displaySets?.length?displaySelection(data,options):null;
-  if(packed&&!data.entities.some(e=>e.name==='minecraft:block_display')){
+  const facing=data.displaySets?.some(set=>set.facing)?displaySelection(data,options,true):null;
+  if(packed&&!facing&&!data.entities.some(e=>e.name==='minecraft:block_display')){
     const dense=denseDisplay(packed,base);
     if(dense)return dense;
   }
@@ -100,17 +101,26 @@ function compileDisplays(data,options,base,variantFor,skip,skipped,place){
     lo[0]=Math.min(lo[0],x);lo[1]=Math.min(lo[1],y);lo[2]=Math.min(lo[2],z);
     hi[0]=Math.max(hi[0],x);hi[1]=Math.max(hi[1],y);hi[2]=Math.max(hi[2],z);
   }
-  function model(state,x,y,z,m){
-    const key=m.join(',');
+  function model(state,x,y,z,m,shift=null){
+    const key=shift?'center:'+shift.join(',')+','+m.join(','):m.join(',');
     let entry=state.shapes.get(key);
     if(!entry){
       const faces=displayFaces(state.faces,m);
       if(!faces.length){hidden++;return}
+      if(shift)for(const f of faces){
+        f.billboard=true;
+        f.p=f.p.map(v=>v.map((a,j)=>a+shift[j]));
+        f.o=f.p[0];
+      }
       ordinaryFaces+=faces.length;
       if(ordinaryFaces>600000)throw Error('展示实体的独立变换模型过多，请选择单个子区域。');
       const a=[Infinity,Infinity,Infinity],b=[-Infinity,-Infinity,-Infinity];
       for(const f of faces)for(const p of f.p)for(let i=0;i<3;i++){
         a[i]=Math.min(a[i],p[i]);b[i]=Math.max(b[i],p[i]);
+      }
+      if(shift){
+        const r=Math.hypot(...b.map((v,k)=>Math.max(Math.abs(a[k]),Math.abs(v))));
+        a.fill(-r);b.fill(r);
       }
       entry={variant:variantFor({faces},0),a,b};
       state.shapes.set(key,entry);
@@ -160,13 +170,21 @@ function compileDisplays(data,options,base,variantFor,skip,skipped,place){
     const {x,y,z,m}=transform;
     instance(material(name,block.Properties,e.region),x,y,z,m);
   }
+  const billboard=facing&&compileFacing(facing,base,(s,x,y,z,m,shift)=>{
+    const state=material(s.name,s.props,s.region);
+    if(state?.faces.length)model(state,x,y,z,m,shift);
+  });
+  if(billboard){
+    bounds(...billboard.lo);bounds(...billboard.hi);
+    count+=billboard.count;
+  }
   const exceptions=[];
-  const axis=panes.length>=64?displayStackAxis(panes,exceptions):-1;
+  const axis=!billboard&&panes.length>=64?displayStackAxis(panes,exceptions):-1;
   for(const p of exceptions)model(materials[p[6]],p[0],p[1],p[2],[p[3]-p[0],0,0,0,p[4]-p[1],0,0,0,p[5]-p[2]]);
   if(axis<0)for(const p of panes)model(materials[p[6]],p[0],p[1],p[2],[p[3]-p[0],0,0,0,p[4]-p[1],0,0,0,p[5]-p[2]]);
   else count+=panes.length;
   if(invalid)skipped.add('minecraft:block_display（数据无效 '+invalid+'）');
-  return {count,invalid,hidden,lo,hi,stack:axis<0?null:{axis,panes,materials}};
+  return {count,invalid,hidden,lo,hi,dense:billboard?.dense,hasFacing:!!facing,stack:axis<0?null:{axis,panes,materials}};
 }
 function displayStackAxis(panes,exceptions){
   const p=panes[0],axes=[0,1,2].sort((i,j)=>(p[i+3]-p[i])-(p[j+3]-p[j]));

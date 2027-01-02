@@ -33,13 +33,33 @@ function brute(d,ray,n,stop=-Infinity){
 }
 let seed=42;
 const random=()=>((seed=Math.imul(seed,1664525)+1013904223)>>>0)/4294967296;
-async function run(name){
+async function run(name,million=false){
  const {d,lib}=await open(name);
- console.time('build');
- const s=makeLargeScene(lib,d,opts);console.timeEnd('build');
- assert.equal(s.displays,262144);assert.equal(s.count,4096);assert.equal(s.displayMode,'overlap');
+ // Capture every input before pruning, including ordinary glass. The
+ // exhaustive reference must also test boxes absent from the compact GPU data.
+ let input,s;
+ const original=globalThis.overlapSurfaces;
+ try{
+  globalThis.overlapSurfaces=(boxes,...args)=>{
+    input=boxes.slice();
+    return original(boxes,...args);
+  };
+  console.time('build');
+  s=makeLargeScene(lib,d,opts);console.timeEnd('build');
+ }finally{globalThis.overlapSurfaces=original}
+ const full={boxes:input,bits:new Uint32Array(input.buffer),atlas:s.dense.atlas};
+ assert.equal(s.displays,million?1000000:262144);assert.equal(s.count,million?1:4096);assert.equal(s.displayMode,'overlap');
  assert(!s.proxy.dense);assert.equal(s.dense.limit,23);
- assert(s.dense.includesTiles);assert.equal(s.dense.boxes.length/8,262144+4096);assert.equal(s.tiles.length,0);
+ assert.equal(s.dense.includesTiles,!million);
+ assert.equal(input.length/8,million?1000000:262144+4096);
+ assert(s.dense.boxes.length>0&&s.dense.boxes.length<=input.length);
+ assert.equal(s.tiles.length,million?1:0);
+ if(million){
+   assert.equal(d.stats.displayMaterials.length,16);
+   assert(s.displayBytes<12*1024*1024);
+   assert(s.dense.boxes.length/8<50000);
+   console.log('Static bytes',s.displayBytes,'live boxes',s.dense.boxes.length/8,'rectangles',s.dense.clips.length/6);
+ }
  let tested=0,seen=0;
  for(const [a,p] of [[0,0],[180,0],[90,0],[270,0],[0,90],[0,-90],[45,35.264],[224,-38],[17,89.987],[135,35.264],[87,12],[58.7,22.1]]){
   const v=viewGeometry(s,a,p,0),n=[v.nx,v.ny,v.nz];
@@ -47,7 +67,7 @@ async function run(name){
     const u=v.left+random()*(v.right-v.left),w=v.top+random()*(v.bottom-v.top);
     const ray=[v.rx*u+v.dx*w,v.dy*w,v.rz*u+v.dz*w];
     const stop=i%7===0?Math.fround((random()-.5)*80):-Infinity;
-    const {first,out}=brute(s.dense,ray,n,stop);
+    const {first,out}=brute(full,ray,n,stop);
     const rgba=new Uint8ClampedArray(4),depth=new Float32Array([stop]);depth.front=new Float32Array([-Infinity]);
     paintOverlap({scale:1,tx:.5-u,ty:.5-w,view:v},rgba,depth,1,1,0,1);
     if(Number.isFinite(first))seen++;
@@ -60,11 +80,16 @@ async function run(name){
  }
  console.log('PASS exhaustive ray comparison',tested,seen);
  const filtered=makeLargeScene(lib,d,{...opts,displayType:'minecraft:yellow_stained_glass'});
- assert.equal(filtered.displays,16384);assert.equal(filtered.displayMode,'overlap');
- const cut=makeLargeScene(lib,d,{...opts,cut:0,cutMode:'only',cutAxis:'x'});
+ assert.equal(filtered.displays,d.stats.displayMaterials.find(m=>m.b.name==='minecraft:yellow_stained_glass').n);
+ assert.equal(filtered.displayMode,'overlap');
+ const cut=makeLargeScene(lib,d,{...opts,cut:million?-14:0,cutMode:'only',cutAxis:'x'});
+ assert(cut.displays>0&&cut.displays<s.displays);
  assert.equal(cut.displayMode,'overlap');
  const hidden=makeLargeScene(lib,d,{...opts,displays:false});
- assert.equal(hidden.displays,0);assert.equal(hidden.count,4096);
+ assert.equal(hidden.displays,0);assert.equal(hidden.count,s.count);
  console.log('PASS material, section and visibility',filtered.displays,cut.displays,hidden.count);
 }
-(async()=>{await run('Overdraw-262k');await run('_test_overdraw_262k')})().catch(e=>{console.error(e);process.exitCode=1});
+(async()=>{
+ if(process.argv.includes('--million'))await run('hard-5-tinted-1000000',true);
+ else{await run('Overdraw-262k');await run('_test_overdraw_262k')}
+})().catch(e=>{console.error(e);process.exitCode=1});

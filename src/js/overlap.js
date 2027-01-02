@@ -50,8 +50,9 @@ function compileOverlap({selection,lo,hi,count,base},commonMin,commonMax){
         previewLow=low.map((v,i)=>v+mid[i]);previewHigh=high.map((v,i)=>v+mid[i]);
       }
       const {clips,ranges}=overlapSurfaces(boxes,center,limit,count);
-      return model={kind:'overlap',count,low,high,limit,boxes,bits,clips,ranges,atlas:colors,
-        includesTiles:!!extra,buffers:[boxes,null,clips,colors]};
+      const live=overlapCompact(boxes,clips);
+      return model={kind:'overlap',count,low,high,limit,boxes:live,bits:new Uint32Array(live.buffer),clips,ranges,atlas:colors,
+        includesTiles:!!extra,buffers:[live,null,clips,colors]};
     },
     preview(draft){
       const faces=denseBoxModel(base).map(f=>overlapPreviewFace(model,f));
@@ -103,6 +104,24 @@ function overlapOrder(bits,slot,reverse,ids,scratch,keys,bins){
     const id=scratch[i];ids[bins[65536+(keys[id]>>>16)]++]=id;
   }
 }
+// Clips can reference a small fraction of the input boxes. Keep their
+// exact uncut UV bases, in original order. Offsets are in 8-word units.
+function overlapCompact(boxes,clips){
+  const remap=new Uint32Array(boxes.length/8);
+  let live=0;
+  for(let i=5;i<clips.length;i+=6){
+    const k=clips[i]/8;
+    if(!remap[k]){remap[k]=1;live++}
+  }
+  if(live===remap.length)return boxes;
+  const result=new Float32Array(live*8),dst=new Uint32Array(result.buffer),src=new Uint32Array(boxes.buffer);
+  for(let k=0,j=0;k<remap.length;k++)if(remap[k]){
+    remap[k]=j;
+    for(let h=0;h<8;h++)dst[j++]=src[k*8+h];
+  }
+  for(let i=5;i<clips.length;i+=6)clips[i]=remap[clips[i]/8];
+  return result;
+}
 function overlapSurfaces(boxes,center,limit,count){
   const bits=new Uint32Array(boxes.buffer);
   const ids=new Uint32Array(count),tmp=new Uint32Array(count),keys=new Uint32Array(count),bins=new Uint32Array(131072);
@@ -119,25 +138,37 @@ function overlapSurfaces(boxes,center,limit,count){
   }
   function quadrant(a,b,c,su,sv){
     const u=su*center[b],v=sv*center[c],bu=b+(su>0?4:0),cv=c+(sv>0?4:0);
-    const blank=()=>new Float32Array(limit).fill(v);
-    const ends=[Infinity],values=[blank()];
+    const ends=[Infinity],values=[new Float32Array(limit).fill(v)],spare=[];
+    // At any fixed u, the Kth height can only rise as we sweep. Cache
+    // conservative rectangles using actual frontier ends. The bucket
+    // selects a hint, never a rounded geometric bound.
+    const cap=256,step=cap/Math.max(1e-12,2*(su*boxes[ids[0]*8+bu]-u));
+    const height=new Float32Array(cap),edge=new Float32Array(cap).fill(-Infinity);
     for(let i=0;i<count;i++){
       const j=ids[i]*8,U=su*boxes[j+bu],V=sv*boxes[j+cv];
       if(!(U>u&&V>v))continue;
+      const index=Math.min(cap-1,Math.floor((U-u)*step));
+      if(U<=edge[index]&&V<=height[index])continue;
       let l=0,r=ends.length-1;
       while(l<r){
         const m=(l+r)>>>1;
         if(ends[m]<U)l=m+1;else r=m;
       }
-      if(values[l][limit-1]>=V)continue;
+      height[index]=values[l][limit-1];edge[index]=ends[l];
+      if(height[index]>=V)continue;
       if(ends[l]!==U){
-        ends.splice(l,0,U);values.splice(l,0,values[l].slice());
+        const copy=spare.pop()||new Float32Array(limit);
+        copy.set(values[l]);ends.splice(l,0,U);values.splice(l,0,copy);
       }
       let end=U,threshold=values[l][limit-1],start=U;
       for(;l>=0;l--){
         const top=values[l],lower=top[limit-1];
         if(lower>=V)break;
-        if(lower!==threshold){
+        // The Kth frontier rises monotonically as u approaches the
+        // center. Start a new strip after a 16x drop in visible height.
+        // Extra coverage is wholly behind K earlier surfaces. Intervals of
+        // this face stay disjoint, so its alpha is never applied twice.
+        if(V-lower<(V-threshold)/16){
           emit(j,boxes[j+a],su*start,sv*threshold,su*end,sv*V);
           end=start;threshold=lower;
         }
@@ -150,7 +181,7 @@ function overlapSurfaces(boxes,center,limit,count){
         if(ends.length>l+1&&top[0]===values[l+1][0]&&top[limit-1]===values[l+1][limit-1]){
           let equal=true;
           for(let k=1;k<limit-1;k++)if(top[k]!==values[l+1][k]){equal=false;break}
-          if(equal){ends.splice(l,1);values.splice(l,1)}
+          if(equal){spare.push(top);ends.splice(l,1);values.splice(l,1)}
         }
       }
       emit(j,boxes[j+a],su*start,sv*threshold,su*end,sv*V);

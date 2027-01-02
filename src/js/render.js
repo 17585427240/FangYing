@@ -13,6 +13,7 @@ function viewGeometry(scene,angle,pitchAngle,viewIndex){
   // Culled variants share faces. Project each face only once per angle.
   const projected=new Map();
   function projectFace(f){
+      if(f.textDisplay||f.billboard)f=orientTextFace(f,angle,pitchAngle,!!scene.preview);
       const {o:[x,y,z],a,b,n}=f;
       if(n[0]*nx+n[1]*ny+n[2]*nz<1e-8)return null;
       const ox=x*rx+z*rz,oy=x*dx+y*dy+z*dz,od=x*nx+y*ny+z*nz;
@@ -21,11 +22,11 @@ function viewGeometry(scene,angle,pitchAngle,viewIndex){
       if(Math.abs(ax*by-ay*bx)<1e-10)return null;
       const x0=ox+Math.min(ax,0)+Math.min(bx,0), x1=ox+Math.max(ax,0)+Math.max(bx,0);
       const y0=oy+Math.min(ay,0)+Math.min(by,0), y1=oy+Math.max(ay,0)+Math.max(by,0);
-      return {ox,oy,od,ax,ay,ad,bx,by,bd,f,t:f.t,x0,x1,y0,y1,sort:od+(ad+bd)*.5};
+      return {ox,oy,od,ax,ay,ad,bx,by,bd,f,t:f.t,x0,x1,y0,y1,sort:od+(ad+bd)*.5+(f.seeThrough?1e12:0)};
   }
   if(scene.boundsOnly&&scene.tiles){
     const axes={angle,pitchAngle,rx,rz,dx,dy,dz,nx,ny,nz};
-    const templates=projectGpuModels(scene,projectFace,scene.gpuOnly?axes:null);
+    const templates=projectGpuModels(scene,projectFace,scene.gpuOnly&&!scene.textCount&&!scene.hasFacing?axes:null);
     return cache[viewIndex]=projectTiles(scene,templates,axes);
   }
   const templates=scene.kinds.map(shape=>{
@@ -165,7 +166,7 @@ function rasterize(faces,scale,tx,yShift,zShift,adj,pixels,depth,w,h,exposure,bl
       for(let x=xmin;x<xmax;x++,i++,u+=uX,v+=vX){
         if(u< -1e-7||u>1.0000001||v< -1e-7||v>1.0000001)continue;
         const z=zShift+q.od+u*q.ad+v*q.bd;
-        if(z<depth[i]-0.00001)continue;
+        if(!f.seeThrough&&z<depth[i]-0.00001)continue;
         let a=(f.u+u*f.du+v*f.eu)*tw,d=(f.v+u*f.dv+v*f.ev)*th;
         if(a<-.000001||a>tw+.000001)a-=Math.floor(a/tw)*tw;
         if(d<-.000001||d>th+.000001)d-=Math.floor(d/th)*th;
@@ -212,7 +213,7 @@ function paintRows(proj,pixels,depth,width,height,rowOffset,light){
     }
     if(proj.view.stack)paintDisplayStack(proj,pixels,depth,width,height,rowOffset,light,extra);
     if(proj.view.dense){
-      const paint=proj.view.dense.kind==='sheet'?paintSheet:paintOverlap;
+      const paint=proj.view.facing?paintFacing:proj.view.dense.kind==='sheet'?paintSheet:paintOverlap;
       paint(proj,pixels,depth,width,height,rowOffset,light,extra);
     }
     return;
@@ -298,7 +299,15 @@ function usesStage(opts){
 function displayCaption(opts){
   return opts.displays===false||opts.displayType||opts.region>=0||opts.cut!=null?'展示实体总数':'方块展示实体';
 }
+function displaySummary(opts,data){
+  const blocks=data.displayCount||0,texts=data.textCount||0;
+  const fmt=n=>n.toLocaleString('en-US');
+  if(blocks&&texts)return {label:'展示总数（方块 / 文字）',value:fmt(blocks)+' / '+fmt(texts)};
+  if(texts)return {label:'文字展示总数',value:fmt(texts)};
+  return blocks?{label:displayCaption(opts),value:fmt(blocks)}:null;
+}
 function drawStrip(ctx,opts,data,w,top){
+  const info=displaySummary(opts,data);
   const h=ctx.canvas.height-top,wide=opts.frameRatio>=1.3;
   const font=h*(wide?.183:.147),family='Arial, "Microsoft YaHei", "PingFang SC", sans-serif';
   const title=opts.title.trim()||data.name,serial=opts.serial.trim(),author=opts.author.trim()||'—';
@@ -315,7 +324,7 @@ function drawStrip(ctx,opts,data,w,top){
     ctx.fillStyle='#20252d';ctx.font='bold '+font*(headline?1.32:1.04)+'px '+family;
     ctx.fillText(String(value),start,cy,Math.max(1,max-start));
   }
-  if(wide&&volume.length>20&&!serial&&!data.displayCount){
+  if(wide&&volume.length>20&&!serial&&!info){
     // Give trillion-cell counts their own space instead of squeezing both
     // values into the width reserved for a small schematic.
     field('',title,.024,.635,.335,true);
@@ -327,8 +336,8 @@ function drawStrip(ctx,opts,data,w,top){
     field('创建时间',timeText(data.created),.772,.976,.718);
   }else if(wide){
     const end=serial?.635:.77;
-    field('',title,.024,data.displayCount?end-.195:end,.335,true);
-    if(data.displayCount)field(displayCaption(opts),data.displayCount.toLocaleString('en-US'),end-.175,end,.335);
+    field('',title,.024,info?end-.195:end,.335,true);
+    if(info)field(info.label,info.value,end-.175,end,.335);
     field('保存者游戏 ID',author,serial?.66:.795,serial?.842:.976,.335);
     if(serial)field('投影编号',serial,.863,.976,.335);
     field('方块数 / 体积',volume,.024,.21,.718);
@@ -338,8 +347,8 @@ function drawStrip(ctx,opts,data,w,top){
     field('创建时间',timeText(data.created),.8,.976,.718);
   }else{
     const end=serial?.77:.975;
-    field('',title,.025,data.displayCount?end-.32:end,.221,true);
-    if(data.displayCount)field(displayCaption(opts),data.displayCount.toLocaleString('en-US'),end-.295,end,.221);
+    field('',title,.025,info?end-.32:end,.221,true);
+    if(info)field(info.label,info.value,end-.295,end,.221);
     if(serial)field('投影编号',serial,.796,.975,.221);
     field('保存者游戏 ID',author,.025,.31,.523);
     field('方块数 / 体积',volume,.34,.632,.523);
@@ -352,6 +361,7 @@ function drawStrip(ctx,opts,data,w,top){
 }
 function drawInfo(ctx,opts,data,width,top){
   if(usesStage(opts)&&opts.frameRatio>0)return drawStrip(ctx,opts,data,width,top);
+  const info=displaySummary(opts,data);
   const W=width,fs=W*.0165,step=W*.0284,left=W*.036,right=W*.504;
   ctx.fillStyle='#ffffff';ctx.fillRect(0,top,width,ctx.canvas.height-top);
   ctx.fillStyle='#20252d';ctx.textBaseline='alphabetic';
@@ -371,8 +381,8 @@ function drawInfo(ctx,opts,data,width,top){
   row('尺寸',data.size.join(' × '),right,2,end,.595);
   row('Litematic 版本',String(data.version),left,3,right-left*.5,.172);
   row('游戏版本',(opts.game.trim()||'未知')+'（数据版本 '+(data.dataVersion||'—')+'）',right,3,end,.595);
-  if(opts.serial.trim())row('投影编号',opts.serial.trim(),left,4,data.displayCount?right-left*.5:end,.126);
-  if(data.displayCount)row(displayCaption(opts),data.displayCount.toLocaleString('en-US'),opts.serial.trim()?right:left,4,end,opts.serial.trim()?.595:.172);
+  if(opts.serial.trim())row('投影编号',opts.serial.trim(),left,4,info?right-left*.5:end,.126);
+  if(info)row(info.label,info.value,opts.serial.trim()?right:left,4,end,opts.serial.trim()?.595:.172);
 }
 function paintPoster(canvas,scene,opts,data,width,ss=1){
   const [w,h,top]=dimensions(opts,width);

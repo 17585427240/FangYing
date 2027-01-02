@@ -17,15 +17,16 @@ function cachePolicy(machine,mode,sample,cores,deviceMemory){
     mesh:bucket(host*.42,512,4608),packed:bucket(host*.1,192,1024),
     inline:bucket(host*.06,64,512),pages:bucket(host*.055,64,512),
     workers:Math.max(1,Math.min(cores-2,roomy?10:host>=2048?6:3)),
-    // A parked model keeps its worker, geometry and GPU page buffers.
-    files:roomy?3:host>=2048&&gpu>=1536?1:0,
-    parkHost:Math.floor(host*.38),parkGPU:Math.floor(gpu*.32),
-    frames:bucket(Math.min(host,gpu)*.055,32,512),views:roomy?24:10,
-    targets:bucket(gpu*.18,128,2048),materials:bucket(gpu*.125,96,1280),
+    // Keep decoded CPU meshes for fast reopening, never a second copy
+    // of their GPU pages. Cap image history independently of GPU capacity.
+    files:roomy?2:host>=2048&&gpu>=1536?1:0,
+    parkHost:Math.floor(host*.3),parkGPU:roomy?96:48,
+    frames:roomy?32:24,views:roomy?8:5,
+    targets:gpu>=2048?52:48,materials:gpu>=4096?24:16,
     // Always leave space for the swap chain, encoder and export surfaces.
     model:bucket(gpu*.48,320,6144),samples:gpu>=7168?32:gpu>=2048?16:gpu>=1024?8:4,
-    motion:gpu>=6144?12:gpu>=2048?8:5.6,
-    lod:bucket(Math.min(host,gpu)*.08,0,768)};
+    motion:gpu>=2048?2.8:2.2,
+    lod:bucket(Math.min(host,gpu)*.08,0,384)};
 }
 // Synchronous WebView storage can hold up the first paint for seconds.
 // The desktop host supplies these two preferences before the page runs.
@@ -94,16 +95,14 @@ function makeCacheManager(){
     const ram=(scene.cacheBytes||0)+(source.residentBytes||0)+(scene.large?0:source.blocks.length*340)+
       (scene.lodBytes||0)+(scene.displayBytes||0)+Math.min(512*unit,(source.ordinaryEntities??source.entities?.length??0)*512)+
       (scene.large?128:64)*unit+Math.min(scene.faceCount*6,256*unit);
-    const video=(hd?.bytes||0)+(hd?.materialBytes||0)+64*unit+framesSize(qualityCache.slice(0,2));
+    // Hold one fitted bitmap and its matching pick map. On the next
+    // camera edit the worker reuploads the model from its local mesh.
+    const initial=qualityCache.find(c=>c.opts.zoom===1&&c.opts.dual&&c.opts.yaw===45&&c.opts.pitch===35.26439)||qualityCache[0];
+    const video=initial?frameSize(initial):0;
     if(ram>p.parkHost*unit||video>p.parkGPU*unit)return false;
-    // Prefer the fitted opening angle to a zoomed detail for the next load.
-    const initial=qualityCache.find(c=>c.opts.zoom===1&&c.opts.dual&&c.opts.yaw===45&&c.opts.pitch===35.26439);
-    const frames=qualityCache.splice(0,2);
-    if(initial&&!frames.includes(initial)){
-      frames.push(initial);qualityCache.splice(qualityCache.indexOf(initial),1);
-    }
+    const frames=initial?qualityCache.splice(qualityCache.indexOf(initial),1):[];
     for(let i=parked.length-1;i>=0;i--)if(parked[i].name===fileInfo.name)release(parked.splice(i,1)[0]);
-    outputQueue.trim(false);
+    outputQueue.park();
     parked.unshift({ram,video,name:fileInfo.name,source,scene,analysis,queue:outputQueue,frames,renderer:hd});
     prune(p);
     return true;
@@ -170,7 +169,7 @@ function makeCacheManager(){
     const frameBytes=framesSize(qualityCache);
     const cacheRAM=parked.reduce((sum,item)=>sum+item.ram,0);
     const cacheGPU=parked.reduce((sum,item)=>sum+item.video,0);
-    return {mode:mode.value,fast:!!p,guarded,ram:p?.host||0,video:p?.gpu||0,files:parked.length,
+    return {mode:mode.value,fast:!!p,guarded,ram:p?.host||0,video:p?.gpu||0,targets:p?.targets||64,files:parked.length,
       views:qualityCache.length,frameBytes,cacheRAM,cacheGPU,hits,restores};
   }
   function useFrame(entry){
@@ -213,6 +212,6 @@ function makeCacheManager(){
   return {plan,observe,park,recall,trim,stats,useFrame,keepFrames};
 }
 function sameGeometry(a,b){
-  return a&&b&&['region','cut','entities','displays','displayType','ao','signal'].every(k=>a[k]===b[k])&&
+  return a&&b&&['region','cut','entities','textDisplays','textBackground','displays','displayType','ao','signal'].every(k=>a[k]===b[k])&&
     (a.cut==null||((a.cutAxis||'y')===(b.cutAxis||'y')&&(a.cutMode||'below')===(b.cutMode||'below')));
 }

@@ -31,7 +31,7 @@ try {
   $html = (Resolve-Path -LiteralPath 'Studio.html').Path
   $build=Join-Path $outputs 'build'
   [void](New-Item -Path $build -ItemType Directory -Force)
-  $exe = Join-Path $outputs '方映投影渲染器-1.6.2.exe'
+  $exe = Join-Path $outputs '方映投影渲染器-1.6.6.exe'
   if ($Staging) { $exe = Join-Path $PSScriptRoot 'FangYingTrial.exe' }
   $compiler = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
   $icon=Join-Path $build 'studio.ico'

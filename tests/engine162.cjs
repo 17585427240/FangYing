@@ -1,7 +1,7 @@
 'use strict';
 const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
 const {source,wasm,library,sample}=require('./paths.cjs');
-for(const name of ['bulk','nbt','model','special','scene','voxel','display','displayRay','denseDisplay','sheet','overlap','grid','columns','large','resolution','tiles','render']){
+for(const name of ['bulk','nbt','model','special','textDisplay','scene','voxel','display','displayRay','denseDisplay','facing','sheet','overlap','grid','columns','large','resolution','tiles','render']){
  vm.runInThisContext(fs.readFileSync(source(name),'utf8'),{filename:source(name)});
 }
 globalThis.fyPageCodec=wasm('page');

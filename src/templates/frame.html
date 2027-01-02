@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=5">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline' 'wasm-unsafe-eval'; worker-src blob:; img-src 'self' data: blob:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
 <meta name="theme-color" content="#191b1f">
-<title>方映 1.6.2 · 投影渲染器</title>
+<title>方映 1.6.6 · 投影渲染器</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath fill='%2389efbd' d='M16 0 30 8 16 16 2 8ZM2 11 15 18V32L2 25ZM30 11 17 18V32L30 25Z'/%3E%3C/svg%3E">
 <style>/*STYLE*/</style>
 </head>
@@ -127,13 +127,15 @@
         <div class="slider"><label for="light">亮度</label><input id="light" type="range" min="40" max="160"><label class="value"><input type="number" id="lightN" min="40" max="160" aria-label="亮度百分比"><span>%</span></label></div>
         <label class="line"><span>环境光遮蔽</span><input type="checkbox" role="switch" id="ao"></label>
         <label class="line" title="数字显示红石线强度，标记侦测器方向、黏性活塞与投掷器"><span>红石增强</span><input type="checkbox" role="switch" id="signal"></label>
-        <label class="line" title="按投影记录的位置显示矿车实体"><span>显示矿车</span><input type="checkbox" role="switch" id="entities"></label>
+        <label class="line" title="按投影记录的位置显示矿车、盔甲架和物品展示框"><span>普通实体</span><input type="checkbox" role="switch" id="entities"></label>
+        <label class="line" id="textDisplayLine" title="按投影中的位置、颜色和朝向显示 text_display，预览与导出同步" hidden><span>文字展示实体 <small class="minor" id="textDisplayTotal"></small></span><input type="checkbox" role="switch" id="textDisplays"></label>
+        <label class="line" id="textBackgroundLine" title="关闭后保留字形和阴影，便于查看背景重叠的文字。不会改写投影。" hidden><span>文字背景</span><input type="checkbox" role="switch" id="textBackground"></label>
         <label class="line" id="displayLine" title="显示投影中的 block_display，按实体位置和变换绘制" hidden><span>方块展示实体 <small class="minor" id="displayTotal"></small></span><input type="checkbox" role="switch" id="displays"></label>
       </section>
       <section class="group">
         <div class="line heading"><h3>显示范围</h3><span class="minor" id="visible"></span></div>
         <div class="line"><label for="region" id="regionLabel">子区域</label><div class="select"><select id="region" title="选择要渲染的子区域"></select><button id="findRegion" aria-haspopup="dialog" aria-controls="regionPicker" hidden>全部区域</button><i data-i="ChevronDown"></i></div></div>
-        <div class="line" id="displayFilter" hidden><label for="displayType">展示材质</label><div class="select"><select id="displayType" title="只筛选方块展示实体，普通方块和矿车仍按当前范围显示"></select><i data-i="ChevronDown"></i></div></div>
+        <div class="line" id="displayFilter" hidden><label for="displayType">展示材质</label><div class="select"><select id="displayType" title="只筛选方块展示实体，普通方块和普通实体仍按当前范围显示"></select><i data-i="ChevronDown"></i></div></div>
         <div class="line sectionOptions">
           <span>剖切</span>
           <div class="segments" role="group" aria-label="剖切轴"><button data-axis="x">X</button><button data-axis="y">Y</button><button data-axis="z">Z</button></div>
@@ -175,7 +177,7 @@
     <section class="output">
       <div class="line hdSetting">
         <label for="cacheMode"><strong>性能模式</strong></label>
-        <div class="select"><select id="cacheMode" title="极速模式保留更多投影、高清视角和显卡缓冲区。按 P 查看缓存和清理。">
+        <div class="select"><select id="cacheMode" title="极速模式复用近期模型和视角，按需分配显存。按 P 查看或清理缓存。">
           <option value="auto">自动</option><option value="fast">极速 · 大缓存</option><option value="balanced">均衡 · 低占用</option>
         </select><i data-i="ChevronDown"></i></div>
       </div>
@@ -229,6 +231,10 @@
   <div id="hardware" hidden>
     <div class="meterRow meterLabels"><span>资源占用</span><span>近 30 秒</span><span>方映</span><span>全机</span></div>
     <div id="usageRows"></div>
+    <div class="peakRow" title="方映及 WebView2 进程的专用显存，每秒采样。打开投影或重置后重新统计，短时峰值可能落在两次采样之间。">
+      <span>专用显存采样峰值</span><b id="vramPeak">—</b>
+      <button type="button" id="resetVramPeak" title="从下一次采样开始统计，不清理缓存">重置峰值</button>
+    </div>
     <p id="usageNote">含 WebView2 进程。GPU 显示最忙引擎的占用率。</p>
   </div>
   <p id="webNote">无法读取本机资源占用，仍可查看各阶段的渲染耗时。</p>
@@ -255,12 +261,13 @@
   <p>单视图默认铺满窗口，画布和导出的 PNG 会随预览区调整比例。模型保持原有比例。选择“原比例”可将每个视图恢复为正方形。</p>
   <p>双视图的水平角相差 180°，两个画面独立取景。切换子区域和剖切范围只影响模型，底栏和统计保留完整文件的数据。信息栏中的编号可自行填写。</p>
   <div id="issues" hidden></div>
-  <details><summary>性能模式与缓存</summary><p>客户端会根据本机内存和独立显存选择极速或均衡。极速按需增加显卡缓冲和分块缓存，保留最近的投影和高清视角。切换后，读取预算在下一次新载入时生效。</p><p>再次选择投影时先核对文件内容。切换区域、裁切或改动模型设置可能需要重新计算。按 P 查看预算或清理缓存。缓存仅用于当前窗口，关闭时释放。</p></details>
+  <details><summary>性能模式与缓存</summary><p>客户端会根据可用内存和显存选择极速或均衡。极速模式会保留近期模型和视角。历史投影只保留内存中的模型和一张预览图。切换模式后，读取预算在下次新载入时生效。</p><p>高清渲染会无损压缩重复的模型数据，分批绘制并复用同一组缓冲区。按 P 查看上次高清预览的模型和分块分配量，进程总显存另列在“资源占用”中。再次选择投影时先核对文件内容。切换区域、裁切或改动模型设置可能需要重新计算。按 P 查看预算或清理缓存。缓存仅用于当前窗口，关闭时释放。</p></details>
   <details><summary>视角与定位</summary><p>放大后旋转会跟随画面中心的可见方块。点“定点旋转”再单击方块，可以指定旋转中心。想始终看全图时打开“全景旋转”。按 0 保留当前角度并完整居中，按 R 恢复等轴视角。双视图可以分别选择中心。放大或平移时，左下角的全景导航显示当前范围。点击或拖动小地图快速定位，按 M 显示或收起。底部工具栏的返回和前进键可以切换最近的视角。改变剖面或切换投影会清空视角历史。</p></details>
   <details><summary>查看内部结构</summary><p>在“显示范围”选 X、Y 或 Z 轴，再选保留较小坐标、较大坐标或仅当前层。拖动滑块或输入坐标后按回车。坐标以投影原点为准，包含所选层。点“全部”恢复。实体按保存时的原点筛选。大投影会重新计算剖面，请等进度完成。已放大的画面会尽量保留当前位置。</p></details>
   <details><summary>超大投影</summary><p>文件会分段读取并解压。遇到大段重复数据时，客户端会自动加速解压并校验完整性。超过 60 万个非空气方块或 5000 万格时自动分块。旋转时使用简化预览，鼠标按住不动也会自动恢复高清。缩小后平移可复用整张高清图。PNG 和复制图片均按完整模型渲染。</p><p>原文件与解压后数据上限均为 256 GiB，最多可读 65,536 个区域。实体列表合计最多 16,777,216 条。规则方块展示实体分批存储，其余实体最多 100 万条，复杂嵌套数据另受内存预算限制。实际容量取决于几何复杂度、显存、内存和可用临时空间。</p><p>只由规则薄片构成的像素画默认以单视图正面打开。按 R 可恢复正面，放大可看材质。展示实体与普通方块分别计数。</p><p>打开期间可随时取消，原投影会保留。文件大小和解压后大小可在“信息栏”中查看。超过 256 个子区域时，可按名称搜索或输入 # 加序号定位，例如 #32。选择子区域或进行剖切，可以减少绘制量。</p></details>
   <details><summary>方块展示实体</summary><p>投影中的 block_display 可以超出方块网格或彼此重叠。信息栏和方块清单单独统计这些实体，方块数与体积仍为原投影记录。可以在画面效果中开关展示实体。投影含多种展示材质时，可在显示范围中单独查看某种材质。剖切按实体原点筛选。</p><p>静态变换支持平移、缩放、旋转和仿射矩阵。高密度分层染色玻璃在移动时简化预览，停下和导出时按视线合成。不模拟实体动画、跟随视角旋转或游戏逻辑。</p></details>
-  <details><summary>模型、版本与兼容性</summary><p>模型与材质缓存来自本机 Minecraft Java 版 26.4.1，仅供本地使用。静态渲染使用动画首帧、默认植被色和近似液面。支持矿车和方块展示实体的静态模型，其他实体暂未绘制。部分特殊方块细节简化，缺失模型用洋红方块表示。</p></details>
+  <details><summary>文字展示实体</summary><p>打开含 text_display 的投影后，在“画面效果”中可单独开关文字。预览和 PNG 使用同一设置，信息栏保留原文件的实体总数。固定文字从背面看会反向，正对相机的文字会跟随视角。</p><p>文字使用系统字体。动态内容和资源包字形可能与游戏不同。密集重复文字会按层数合成透明度。浅色字叠在浅色背景上时，可以关闭“文字背景”，只保留字形和阴影。</p></details>
+  <details><summary>模型、版本与兼容性</summary><p>模型与材质缓存来自本机 Minecraft Java 版 26.4.1，仅供本地使用。静态渲染使用动画首帧、默认植被色和近似液面。支持矿车、方块展示实体、文字展示实体、盔甲架和物品展示框。文字采用本机字体，颜色、背景和朝向取自投影。可在画面效果中独立隐藏文字。动态文本与自定义字体可能与游戏内不同。盔甲架未含穿戴装备，展示框内仅部分物品有简化图标。部分特殊方块细节简化，缺失模型用洋红方块表示。</p></details>
   <details><summary>显卡加速与高清渲染</summary>
     <p>“自动”优先用 WebGPU 绘制完整模型，在设备支持的尺寸下每个像素采样 4 次。预览、导出和复制均可加速。移动时另用 WebGL 快速预览。遇到显卡不兼容或显存不足会改用 CPU，也可手动选“CPU 兼容”。</p>
     <p>当投影由密集重复的花草、蜡烛或红石线等模型填满时，客户端会核对重复分块。符合条件的投影自动启用体素追踪，只计算当前视角可见的细节。转动时先显示外层轮廓，停下后按原模型和纹理生成高清图。此模式也支持多线程 CPU 渲染。</p>
@@ -271,7 +278,7 @@
     <p>高清渲染包括后台排队时间。连续拖动合并为一次操作。复用现成画面时标为“缓存”，被下一个视角取代的高清图标为“已跳过”。双视图可单独平移。旋转时优先用显卡预览，暂停或松手后恢复完整细节。</p>
     <p>Windows 客户端每秒采样一次方映及其 WebView2 进程的 CPU、GPU、内存和显存，并列出全机占用。无法读取的计数器显示“—”。导出和复制图片始终使用完整模型，不包含性能面板。</p>
   </details>
-  <div class="line helpfoot"><span>方映　1.6.2</span><button class="button" id="example"><i data-i="Box"></i>加载盾构机示例</button></div>
+  <div class="line helpfoot"><span>方映　1.6.6</span><button class="button" id="example"><i data-i="Box"></i>加载盾构机示例</button></div>
 </dialog>
 <script>
 /*LIBRARY*/

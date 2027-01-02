@@ -35,7 +35,7 @@ fn denseSample(xy:vec2u)->vec4f{
   let uv=(vec2f(xy)+0.5-vec2f(view.right.w,view.vertical.w))/view.image.z;
   let ray=(view.right.xyz*uv.x+view.vertical.xyz*uv.y)/view.image.z;
   let n=view.toward.xyz/view.toward.w;
-  traceDense(ray,n,&s);
+  traceDense(ray,n,uv,&s);
   while(s.other!=0u&&s.acc.a<=0.99999){addOther(&s);}
   saveFocus(xy,s.front);
   let bg=textureLoad(solidColor,xy,0);

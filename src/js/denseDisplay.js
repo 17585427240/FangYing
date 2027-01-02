@@ -1,10 +1,10 @@
 'use strict';
 // The saved origin determines selection. Bounding, shading and projection use
 // the translated corner. Keep both in doubles until the scene centre is known.
-function displaySelection(data,options){
+function displaySelection(data,options,facing=false){
   const groups=[],states=[],box=sectionBox(options);
   for(const set of data.displaySets||[]){
-    if(options.region>=0&&set.region!==options.region)continue;
+    if(!!set.facing!==facing||options.region>=0&&set.region!==options.region)continue;
     const map=new Int32Array(set.palette.length).fill(-1);
     for(let k=0;k<set.palette.length;k++){
       const {name,props}=set.palette[k];
@@ -17,12 +17,17 @@ function displaySelection(data,options){
   function visit(accept){
     for(const {set,map} of groups){
       const [x0,y0,z0]=set.pos;
-      for(const {xyz,ids,delta,scale,used} of set.pages){
+      for(const {xyz,ids,delta,scale,spin,used} of set.pages){
         for(let i=0,j=0;i<used;i++,j+=3){
           const slot=map[ids[i]];
           if(slot<0)continue;
           let x=xyz[j]+x0,y=xyz[j+1]+y0,z=xyz[j+2]+z0;
           if(x<box.x0||x>=box.x1||y<box.y0||y>=box.y1||z<box.z0||z>=box.z1)continue;
+          if(spin){
+            if(accept(x,y,z,scale[j],scale[j+1],scale[j+2],slot,spin[2*i],spin[2*i+1],
+              delta?delta[j]:0,delta?delta[j+1]:0,delta?delta[j+2]:0)===false)return false;
+            continue;
+          }
           if(delta){x+=delta[j];y+=delta[j+1];z+=delta[j+2]}
           if(accept(x,y,z,scale[j],scale[j+1],scale[j+2],slot)===false)return false;
         }

@@ -20,11 +20,11 @@ for (let name of new Set([...Array.from(base.matchAll(/data-i="(\w+)"/g),m=>m[1]
 const license=fs.readFileSync(path.join(path.dirname(resolveModule('lucide/package.json')),'LICENSE'),'utf8').replace(/\r\n/g,'\n');
 const kernel=binary('src/wasm/voxel.wasm');
 const codec=binary('src/wasm/page.wasm');
-const engine=['bulk','nbt','model','special','scene','voxel','display','displayRay','denseDisplay','sheet','overlap','grid','gridCpu','columns','large','resolution','parallel','tiles','render','quality'].map(js).join('\n')+
+const engine=['bulk','nbt','model','special','textDisplay','scene','voxel','display','displayRay','denseDisplay','facing','sheet','overlap','grid','gridCpu','columns','large','resolution','parallel','tiles','render','gpuPages','quality'].map(js).join('\n')+
   "\nglobalThis.fyVoxel='"+kernel+"';globalThis.fyPageCodec='"+codec+"';"+
   '\nglobalThis.fyColumnsWGSL='+JSON.stringify(shader('columns'))+';'+
   '\nglobalThis.fyDisplayWGSL='+JSON.stringify(shader('display'))+';'+
-  '\nglobalThis.fyDenseWGSL='+JSON.stringify({sheet:shader('dense')+shader('sheet'),overlap:shader('dense')+shader('overlap'),grid:shader('grid')})+';'+
+  '\nglobalThis.fyDenseWGSL='+JSON.stringify({facing:shader('dense')+shader('facing'),sheet:shader('dense')+shader('sheet'),overlap:shader('dense')+shader('overlap'),grid:shader('grid')})+';'+
   '\nglobalThis.fyQualityWGSL='+JSON.stringify(shader('quality'))+';';
 const accel=['gpu','motion','queue','performance','power','navigation'].map(js).join('\n');
 const blocks={'STYLE':['studio','meter','navigation'].map(css).join('\n'),'LIBRARY':"/*\n"+license+"\n*/\nconst library='"+lib+"', example="+read('assets/example.json')+",icons="+JSON.stringify(icons)+";\n",'ENGINE':engine,'UI':js('studio')};

@@ -20,11 +20,41 @@ struct Face {
 @group(0) @binding(2) var<storage,read> lookup: array<u32>;
 @group(0) @binding(3) var<storage,read> faces: array<Face>;
 @group(0) @binding(4) var<storage,read> texels: array<u32>;
-@group(0) @binding(5) var<storage,read> pieces: array<Piece>;
+@group(0) @binding(5) var<storage,read> pieces: array<u32>;
 @group(0) @binding(6) var<storage,read> anchors: array<vec4f>;
 @group(0) @binding(7) var<storage,read> visible: array<vec2u>;
 @group(0) @binding(8) var<storage,read_write> compact: array<vec2u>;
 @group(0) @binding(9) var<storage,read_write> indirect: array<atomic<u32>>;
+// See makePieceEncoder in gpuPages.js. The cull and vertex stages
+// decode the same immutable page. The vertex path can access any run.
+fn readPiece(id:u32) -> Piece {
+  let dict=pieces[1];
+  if(dict==0u){
+    let p=2u+id*3u;
+    return Piece(pieces[p],pieces[p+1u],pieces[p+2u]);
+  }
+  if(dict==0xffffffffu){
+    let p=2u+id*2u;
+    return Piece(pieces[p],pieces[p+1u],0u);
+  }
+  let descriptor=2u+(id>>7u)*2u;
+  let header=pieces[descriptor];
+  let aux=pieces[descriptor+1u];
+  let lane=id&127u;
+  let entry=pieces[(header&0xffffffu)+lane];
+  let bits=header>>24u;
+  var key=entry;
+  var code=0u;
+  if(bits==32u){
+    let pair=pieces[aux+(lane>>1u)];
+    code=(pair>>((lane&1u)*16u))&65535u;
+  }else{
+    key=aux+(entry&((1u<<bits)-1u));
+    code=entry>>bits;
+  }
+  let p=dict+2u*code;
+  return Piece(key,pieces[p],pieces[p+1u]);
+}
 fn origin(r: Piece) -> vec3f {
   if((r.model & 0x80000000u)!=0u){return anchors[r.key].xyz;}
   let c=vec3u(r.key&31u,(r.key>>10u)&31u,(r.key>>5u)&31u);
@@ -40,8 +70,8 @@ fn screen(p: vec3f) -> vec3f {
 @compute @workgroup_size(128)
 fn compactRuns(@builtin(global_invocation_id) index: vec3u) {
   let id=index.x;
-  if(id>=arrayLength(&pieces)){return;}
-  let piece=pieces[id];
+  if(id>=pieces[0]){return;}
+  let piece=readPiece(id);
   let shape=kinds[piece.model&0x7fffffffu];
   let range=select(shape.ranges.xy,shape.ranges.zw,view.settings.x==1u);
   if(range.y==0u){return;}
@@ -74,7 +104,7 @@ struct Varying {
 @vertex
 fn quad(@builtin(vertex_index) vi:u32,@builtin(instance_index) ii:u32) -> Varying {
   let item=visible[ii];
-  let block=pieces[item.x>>5u];
+  let block=readPiece(item.x>>5u);
   let pos=origin(block)+vec3f(f32(item.x&31u),0.0,0.0);
   let f=faces[item.y];
   let corner=vec2f(f32(vi&1u),f32(vi>>1u));
@@ -125,14 +155,15 @@ struct Layer { prev:u32, rgba:u32, order:f32, z:f32 }
 @fragment
 fn translucent(k:Varying) -> @location(0) vec4f {
   let xy=vec2u(k.position.xy);
-  if(k.position.z+0.00000006<textureLoad(opaqueDepth,xy,0)){discard;}
+  let overlay=faces[k.faceID].rgb.w>0.5;
+  if(!overlay&&k.position.z+0.00000006<textureLoad(opaqueDepth,xy,0)){discard;}
   let color=shade(k);
   if(color.a<=0.0){discard;}
   let n=atomicAdd(&counters[0],1u)+1u;
   if(n>=view.settings.z){atomicStore(&counters[1],1u);discard;}
   let pixel=xy.y*u32(view.image.x)+xy.x;
   let prev=atomicExchange(&heads[pixel],n);
-  layers[n]=Layer(prev,pack4x8unorm(color),k.distance,k.position.z);
+  layers[n]=Layer(prev,pack4x8unorm(color),k.distance,select(k.position.z,1.0,overlay));
   return vec4f(0.0);
 }
 @group(0) @binding(14) var solidColor:texture_2d<f32>;
@@ -209,6 +240,26 @@ fn sortedLayers(first:u32,byDepth:bool)->u32{
   }
   return head;
 }
+// Opaque/cutout models need only the resolved colour and the same pick
+// sample. No per-sample list, atomics or sorting for these images.
+@compute @workgroup_size(8,8)
+fn resolveOpaque(@builtin(global_invocation_id) id:vec3u){
+  let samples=view.settings.y;
+  let start=id.xy*samples;
+  if(any(start>=vec2u(view.image.xy))){return;}
+  if(arrayLength(&counters)>2u&&all((id.xy&vec2u(3u))==vec2u(0u))){
+    let focus=start+vec2u(samples/2u);
+    saveFocus(focus,textureLoad(opaqueDepth,focus,0));
+  }
+  var sum=vec4f(0.0);
+  for(var i=0u;i<samples;i++){
+    for(var j=0u;j<samples;j++){
+      sum+=textureLoad(solidColor,start+vec2u(i,j),0);
+    }
+  }
+  let finalColor=vec4f(sum.rgb/max(0.000001,sum.a),sum.a/f32(samples*samples));
+  result[id.y*view.settings.w+id.x]=pack4x8unorm(finalColor);
+}
 fn composited(xy:vec2u) -> vec4f {
   var color=textureLoad(solidColor,xy,0);
   let p=atomicLoad(&heads[xy.y*u32(view.image.x)+xy.x]);
@@ -234,6 +285,9 @@ fn composited(xy:vec2u) -> vec4f {
 }
 @compute @workgroup_size(8,8)
 fn resolveImage(@builtin(global_invocation_id) id:vec3u){
+  // The render pass has finished. A failed stripe is retried and its partial
+  // output is never displayed, so skip sorting millions of discarded nodes.
+  if(atomicLoad(&counters[1])!=0u){return;}
   let samples=view.settings.y;
   let start=id.xy*samples;
   if(any(start>=vec2u(view.image.xy))){return;}

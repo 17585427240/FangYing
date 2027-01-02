@@ -11,7 +11,9 @@ function rasterServer(){
     if(refinement){refinement.active=false;clearTimeout(refinement.timer);refinement=null}
   }
   function refineAfterImage(model,opts,epoch){
-    if(!model.refine||!opts.boost?.lod||opts.hd==='cpu'||refinement)return;
+    // A near LOD is only drawn at 2x and above. Don't build or transfer
+    // a second shell while the user is looking at the whole scene.
+    if(!model.refine||!opts.boost?.lod||opts.zoom<2||opts.hd==='cpu'||refinement)return;
     const task=refinement={active:true,painting:false};
     task.timer=setTimeout(async()=>{
       if(!task.active||model!==current)return;
@@ -26,7 +28,13 @@ function rasterServer(){
   self.onmessage=async e=>{
     const {mesh,opts,width,top,ss,meta,action}=e.data;
     if(action==='warm'){quality.warm();return}
-    if(action==='trim'){stopRefine();quality.trim(!!e.data.all);cpu.clear();return}
+    if(action==='trim'||action==='park'){
+      stopRefine();
+      if(action==='park'||e.data.all)quality.clear();else quality.trim(false);
+      cpu.clear();
+      if(canvas){canvas.width=canvas.height=1;canvas=null}
+      return;
+    }
     if(action==='cancel-preview'){
       if(preview&&preview.token===e.data.token){
         preview.canceled=true;
@@ -38,7 +46,8 @@ function rasterServer(){
     try{
       if(action){
         stopRefine();quality.clear();cpu.clear();
-        if(opts.hd!=='cpu'&&(action!=='load'||e.data.file.size>2*1048576))quality.warm();
+        const preload=action==='load'&&e.data.file.size>=128*1024;
+        if(opts.hd!=='cpu'&&(action!=='load'||preload))quality.warm();
         let source;
         const profile={};
         if(action==='load'){
@@ -47,10 +56,12 @@ function rasterServer(){
           libraryData=e.data.library;
           // Read-only model resources can inflate while the first large
           // input windows are being read. Small imports use the main copy.
-          const pendingAssets=file.size>2*1048576?openLibrary(libraryData).catch(()=>null):null;
+          const pendingAssets=preload?openLibrary(libraryData).catch(()=>null):null;
           const scanner=parallelCounter(workerSource,progress,profile,opts.boost,
             opts.hd==='cpu'?null:()=>quality.precompile('grid'));
-          try{fileData=await readLitematic(file,file.name,{progress,timing:profile,scanner,transferSmall:true,trackFile:true,boost:opts.boost})}
+          const onDisplay=opts.hd!=='cpu'&&opts.displays?quality.precompile:null;
+          try{fileData=await readLitematic(file,file.name,{progress,timing:profile,scanner,transferSmall:true,
+            trackFile:true,boost:opts.boost,onDisplay})}
           finally{scanner?.close()}
           fileData.profile=profile;
           if(!fileData.packed){
@@ -58,7 +69,13 @@ function rasterServer(){
             self.postMessage({source:fileData},wire?[wire.refs.buffer]:[]);
             fileData=null;return;
           }
-          if(opts.hd!=='cpu')quality.warm();
+          if(opts.hd!=='cpu'){
+            quality.warm();
+            // This hint only starts shader compilation. The exact material
+            // flags still select the pipeline when the model is drawn.
+            if(fileData.stats?.materials?.some(v=>/glass|water|ice$|slime_block|honey_block|portal/.test(v.b.name)))
+              quality.precompile('alpha');
+          }
           source={...fileData,packed:undefined,displaySets:undefined,large:true,entities:{length:fileData.entityCount??fileData.entities.length}};
           progress(0);
           assets=(await pendingAssets)||await openLibrary(libraryData);
@@ -94,27 +111,33 @@ function rasterServer(){
       if(current.tiles)current.progress=progress;
       const start=performance.now();
       const job=meta?null:(preview={token:e.data.token,canceled:false});
-      const height=meta?dimensions(opts,width)[2]:top;
-      if(!canvas||canvas.width!==width||canvas.height!==height)canvas=new OffscreenCanvas(width,height);
-      const ctx=canvas.getContext('2d');
-      ctx.clearRect(0,0,width,height);
+      const poster=meta?dimensions(opts,width):null;
+      const height=poster?poster[2]:top,fullHeight=poster?poster[1]:top;
+      // The HD renderer writes RGBA strips directly to the final poster.
+      // No full-resolution GPU canvas copy is needed for PNG encoding.
+      if(meta||!canvas||canvas.width!==width||canvas.height!==fullHeight){
+        if(canvas)canvas.width=canvas.height=1;
+        canvas=new OffscreenCanvas(width,fullHeight);
+      }
+      // WebGPU has already read the strips back. A CPU-backed assembly
+      // surface avoids a second GPU copy for every cached preview.
+      const ctx=canvas.getContext('2d',{willReadFrequently:true});
+      ctx.clearRect(0,0,width,fullHeight);
       if(!meta)opts._guides=[];
       const renderer=await quality.render(current,opts,width,height,ss,ctx,job);
       const staged=renderer.backend==='webgpu'||(!job?.canceled&&await cpu.render(current,opts,width,height,ss,ctx,job,renderer));
       if(job?.canceled){preview=null;self.postMessage({discarded:true});return}
       if(meta){
-        const output=new OffscreenCanvas(width,dimensions(opts,width)[1]);
         if(staged){
-          const target=output.getContext('2d');
-          if(opts.bg!=='transparent'){target.fillStyle=opts.bg;target.fillRect(0,0,width,height)}
-          target.drawImage(canvas,0,0);
-          if(opts.info)drawInfo(target,opts,meta,width,height);
-        }else paintPoster(output,current,opts,meta,width,ss);
+          if(opts.bg!=='transparent'){
+            ctx.save();ctx.globalCompositeOperation='destination-over';
+            ctx.fillStyle=opts.bg;ctx.fillRect(0,0,width,height);ctx.restore();
+          }
+          if(opts.info)drawInfo(ctx,opts,meta,width,height);
+        }else paintPoster(canvas,current,opts,meta,width,ss);
         renderer.elapsed=performance.now()-start;
-        const blob=await output.convertToBlob({type:'image/png'});
+        const blob=await canvas.convertToBlob({type:'image/png'});
         renderer.encode=performance.now()-start-renderer.elapsed;
-        output.width=output.height=1;
-        canvas.width=canvas.height=1;canvas=null;
         self.postMessage({blob,renderer});
       }else{
         if(!staged){
@@ -144,7 +167,10 @@ function rasterServer(){
         refineAfterImage(current,opts,e.data.epoch);
       }
     }catch(error){self.postMessage({failure:error.message||String(error)})}
-    finally{if(refinement&&!action)refinement.painting=false}
+    finally{
+      if(meta&&canvas){canvas.width=canvas.height=1;canvas=null}
+      if(refinement&&!action)refinement.painting=false;
+    }
   };
 }
 function renderQueue(){
@@ -173,7 +199,8 @@ function renderQueue(){
       const {model,opts,width,top,ss,meta}=running;
       let mesh=null;
       if(!model.large&&installed!==model){
-        mesh={kinds:model.kinds,batches:model.batches,mid:model.mid,instances:model.instances};
+        mesh={kinds:model.kinds,batches:model.batches,mid:model.mid,instances:model.instances,
+          textCount:model.textCount,textRadius:model.textRadius};
       }
       if(model.large&&!meta)running.token=++token;
       worker.postMessage({mesh,opts,width,top,ss,meta,epoch,token:running.token});
@@ -229,13 +256,14 @@ function renderQueue(){
     },
     warm(){worker?.postMessage({action:'warm'})},
     trim(all){epoch++;trimPending=Math.max(trimPending,all?2:1);pump()},
+    park(){epoch++;worker?.postMessage({action:'park'})},
     get idle(){return !!worker&&!running&&!next&&!save},
     get active(){return !!worker}
   };
 }
 function renderExport(model,opts,data,width){
-  const {name,created,totalBlocks,volume,size,version,dataVersion,displayCount}=data;
-  const meta={name,created,totalBlocks,volume,size,version,dataVersion,displayCount};
+  const {name,created,totalBlocks,volume,size,version,dataVersion,displayCount,textCount}=data;
+  const meta={name,created,totalBlocks,volume,size,version,dataVersion,displayCount,textCount};
   const ss=width<=4096?2:1;
   return new Promise((resolve,reject)=>{
     outputQueue.export({model,opts,width,ss,meta,report(percent){
@@ -256,7 +284,7 @@ function renderExport(model,opts,data,width){
   });
 }
 let outputQueue=renderQueue();
-let gpu,readyMesh,accelTimer,previewID=0,qualityCache=[],motionSurface=null,viewLayout=null,localFrame=null;
+let gpu,readyMesh,accelTimer,surfaceTimer,previewID=0,qualityCache=[],motionSurface=null,viewLayout=null,localFrame=null;
 window.__fyStable=false;
 function announce(text){
   const label=document.getElementById('engineStatus');
@@ -276,7 +304,7 @@ function queueHardware(model,delay=45){
   },delay);
 }
 function clearPreview(keepTrail=false){
-  clearTimeout(accelTimer);clearTimeout(quietTimer);cancelAnimationFrame(frame);
+  clearTimeout(surfaceTimer);clearTimeout(accelTimer);clearTimeout(quietTimer);cancelAnimationFrame(frame);
   settleMotion=null;previewID++;outputQueue.invalidate(true);
   for(const c of qualityCache)c.image.close?.();
   qualityCache.length=0;localFrame=null;
@@ -287,15 +315,18 @@ function snapshot(o){return {...o,pan:[o.pan[0].slice(),o.pan[1].slice()]}}
 function currentRatios(){
   return qualityCache.find(c=>c.model===scene&&c.opts.yaw===opt.yaw&&c.opts.pitch===opt.pitch)?.renderer?.ratios;
 }
-function sizePreview(){
-  const [w,h]=dimensions(opt,outputWidth),r=$('stage').getBoundingClientRect();
+function sizePreview(r=$('stage').getBoundingClientRect()){
+  const [w,h]=dimensions(opt,outputWidth);
   const scale=Math.min(r.width/w,r.height/h);
   if(scale<=0)return null;
   const cw=Math.max(2,w*scale),ch=Math.max(2,h*scale);
   if(!viewLayout||Math.abs(cw-viewLayout.cw)>.01||Math.abs(ch-viewLayout.ch)>.01){
     $('paper').style.width=cw+'px';$('paper').style.height=ch+'px';
   }
-  const width=Math.max(2,Math.round(Math.min(3000,cw*Math.max(1.55,devicePixelRatio))/2)*2);
+  // Cover every physical display pixel, retaining extra supersampling on
+  // small posters. Do not scale an already large window by another 1.55x.
+  const preview=Math.max(cw*devicePixelRatio,Math.min(cw*1.55,1536));
+  const width=Math.max(2,Math.round(Math.min(3000,preview)/2)*2);
   const [,height,top]=dimensions(opt,width);
     // Keep the navigator off the counts and name when the poster fills the
     // window. Do not move it if there is already space beside the poster.
@@ -373,6 +404,12 @@ function markStable(cached=false){
   window.__fyStable=true;
   announce((window.__fyRenderer?.backend==='webgpu'?'WebGPU 高清':'CPU 高清')+(scene?.repeat?' · 重复层加速':''));
   queueHardware(scene);
+  clearTimeout(surfaceTimer);
+  surfaceTimer=setTimeout(()=>{
+    if(!window.__fyStable)return;
+    gpu?.releaseSurface();
+    if(motionSurface){motionSurface.width=motionSurface.height=1;motionSurface=null}
+  },900);
 }
 function requestDetail(id,layout,tracking=null){
   if(!scene||!layout||id!==previewID||pendingLayer)return;
@@ -391,12 +428,12 @@ function requestDetail(id,layout,tracking=null){
     const more=opts.boost?.gpu>=2048;
     // On a stationary close-up spend the first GPU pass near the viewport.
     // A long pan still replenishes the larger offscreen buffer while moving.
-    const budget=more?(model.gridCount&&!tracking?2600000:6500000):2000000;
+    const budget=more?(tracking?3200000:2000000):1350000;
     const pad=Math.min(more?.5:.22,(Math.sqrt(1+budget/(width*top))-1)*.5);
     outerW+=2*cols*Math.floor(width*pad/cols);outerH+=2*Math.floor(top*pad);
     opts.visibleArea=[width/outerW,top/outerH];
   }
-  const label=model.repeat?'重复层高清渲染':model.gridCount?'体素追踪':model.displayMode==='sheet'?'分层渲染':'分块渲染';
+  const label=model.repeat?'重复层高清渲染':model.gridCount?'体素追踪':model.displayMode==='facing'?'展示实体遮挡计算':model.displayMode==='sheet'?'分层渲染':'分块渲染';
   if(model.large&&!tracking)announce(label+'中…');
   outputQueue.preview({model,opts,width:outerW,top:outerH,ss,tracking,report(percent){
     if(!tracking&&id===previewID&&scene===model)announce(label+' '+percent+'%');
@@ -432,6 +469,7 @@ function requestDetail(id,layout,tracking=null){
 }
 function movingFrame(layout,drag=lastDrag){
   if(!layout)return;
+  clearTimeout(surfaceTimer);
   // Sweeping back across a previous angle should not substitute a bitmap
   // captured at a different scale for just one frame of the rotation.
   const rotating=drag&&!drag.pan;
@@ -469,7 +507,9 @@ function movingFrame(layout,drag=lastDrag){
     }
     opts.present(ctx,motionSurface);
     if(pendingLayer&&stats&&!scene.large){
-      $('visible').textContent=fmt(stats.blockCount)+' 方块'+(stats.entityCount?' · '+stats.entityCount+' 矿车':'');
+      const regular=stats.entityCount-(stats.textCount||0);
+      $('visible').textContent=fmt(stats.blockCount)+' 方块'+(stats.textCount?' · '+fmt(stats.textCount)+' 文字展示':'')+
+        (regular?' · '+fmt(regular)+' 普通实体':'');
       $('empty').hidden=stats.blockCount+stats.entityCount>0;
     }
     announce('快速预览');

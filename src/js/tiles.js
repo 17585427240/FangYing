@@ -83,7 +83,7 @@ function projectGpuModels(scene,projectFace,axes){
 // bounds persist across frames, so dual views do not duplicate the volume.
 function projectTiles(scene,templates,axes){
   const {rx,rz,dx,dy,dz,nx,ny,nz}=axes,[cx,cy,cz]=scene.mid;
-  const coords=new Float64Array(scene.tiles.length?32768*3:0),tiles=[];
+  const coords=new Float64Array(scene.tiles.length?32768*3:0),tiles=[],runScratch={skipAO:true};
   for(let i=0;i<coords.length/3;i++){
     const x=i&31,y=i>>>10,z=(i>>>5)&31;
     coords[3*i]=x*rx+z*rz;coords[3*i+1]=x*dx+y*dy+z*dz;coords[3*i+2]=x*nx+y*ny+z*nz;
@@ -149,7 +149,7 @@ function projectTiles(scene,templates,axes){
         continue;
       }
     }
-    const b=tile.mesh||scene.getTile(tile);
+    const b=tileRuns(tile,runScratch)||scene.getTile(tile);
     const p=b.xyz?new Float64Array(b.used*3):coords;
     if(b.xyz)for(let j=0;j<p.length;j+=3){
       const a=b.xyz[j]-cx,h=b.xyz[j+1]-cy,c=b.xyz[j+2]-cz;
@@ -178,7 +178,12 @@ function projectTiles(scene,templates,axes){
     top=Math.min(top,y0+=v);bottom=Math.max(bottom,y1+=v);
     if(!scene.boundsOnly)tiles.push({tile,x0,x1,y0,y1,u,v,d,p,minDepth:minDepth+d,front:front+d});
   }
-  if(scene.dense){
+  let facing;
+  if(scene.dense?.kind==='facing'){
+    facing=projectFacing(scene.dense,axes);
+    left=Math.min(left,facing.left);right=Math.max(right,facing.right);
+    top=Math.min(top,facing.top);bottom=Math.max(bottom,facing.bottom);
+  }else if(scene.dense){
     const {low,high}=scene.dense;
     for(let i=0;i<8;i++){
       const x=i&1?high[0]:low[0],y=i&2?high[1]:low[1],z=i&4?high[2]:low[2];
@@ -207,7 +212,7 @@ function projectTiles(scene,templates,axes){
   }
   if(!Number.isFinite(left)){left=top=0;right=bottom=1}
   tiles.sort((a,b)=>b.front-a.front);
-  return {...axes,templates,tiles,left,right,top,bottom,getTile:scene.getTile,stack:scene.stack,dense:scene.dense};
+  return {...axes,templates,tiles,left,right,top,bottom,facing,getTile:scene.getTile,stack:scene.stack,dense:scene.dense};
 }
 
 function paintTiles(proj,pixels,depth,width,height,rowOffset,light,extra){
@@ -249,7 +254,7 @@ function paintTiles(proj,pixels,depth,width,height,rowOffset,light,extra){
     }
     return true;
   }
-  const reverse=proj.view.ny>0;
+  const reverse=proj.view.ny>0,runScratch={};
   for(const t of tiles){
     if(t.y0>toY||t.y1<fromY||t.x0>toX||t.x1<fromX)continue;
     if(t.minDepth<Infinity)alpha.push(t);
@@ -258,7 +263,7 @@ function paintTiles(proj,pixels,depth,width,height,rowOffset,light,extra){
     if(covered(t.x0,t.x1,t.y0,t.y1,t.front))continue;
     // Walk the compressed X runs directly. Transparent runs that have no
     // opaque geometry can be skipped without expanding the whole tile.
-    const {pos,ids,ao,used,lengths}=t.tile.mesh||getTile(t.tile),{p,u,v,d}=t;
+    const {pos,ids,ao,used,lengths}=tileRuns(t.tile,runScratch)||getTile(t.tile),{p,u,v,d}=t;
     const runs=lengths?lengths.length:used;
     for(let n=0;n<runs;n++){
       const i=reverse?runs-1-n:n;

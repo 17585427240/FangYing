@@ -32,7 +32,7 @@ fn volumeTexel(a:u32,positive:bool,j:u32,u:f32,v:f32)->vec4f{
   let src=unpack4x8unorm(colors[info[j+3u]*256u+texel.x+16u*texel.y]);
   return vec4f(src.rgb*light,src.a);
 }
-fn traceDense(ray:vec3f,n:vec3f,s:ptr<function,Composite>){
+fn traceDense(ray:vec3f,n:vec3f,screenUV:vec2f,s:ptr<function,Composite>){
   var pos=vec3u(0);
   var end=vec3u(0);
   var near=vec3f(-1e34);

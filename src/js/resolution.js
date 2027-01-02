@@ -7,6 +7,7 @@ async function fineShell(regions,tiles,original,step,budget,task){
   if(!task.active||step<1||!budget||!tiles.length||original.length>524288)return;
   const base=makeOverview(regions,true,{step,bytes});
   if(!base)return;
+  const runScratch={skipAO:true};
   let next=performance.now()+6;
   async function pause(){
     do{await new Promise(resolve=>setTimeout(resolve,task.painting?30:0))}while(task.active&&task.painting);
@@ -14,8 +15,9 @@ async function fineShell(regions,tiles,original,step,budget,task){
   }
   for(let i=0;i<tiles.length;i++){
     const tile=tiles[i];
-    if(!tile.mesh?.pos)return;
-    base.add(tile,tile.mesh);
+    const batch=tileRuns(tile,runScratch);
+    if(!batch?.pos)return;
+    base.add(tile,batch);
     if(!(i&15)&&performance.now()>next){await pause();if(!task.active)return}
   }
   // Packed X/Z use 11 bits apiece, Y uses 10. Partition the finer mesh
@@ -26,7 +28,13 @@ async function fineShell(regions,tiles,original,step,budget,task){
   if(capacity<1024)return;
   const temp=Array.from({length:6},()=>new Uint32Array(volume));
   const counts=new Uint32Array(6);
-  const faces=new Uint32Array(2*capacity);
+  // Reserve the address range but grow the actual face storage only as
+  // occupied cells are found. Transfer a fixed-size view to WebGL.
+  const growable=typeof ArrayBuffer.prototype.resize==='function'&&
+    typeof ArrayBuffer.prototype.transferToFixedLength==='function';
+  const storage=growable?new ArrayBuffer(Math.min(capacity*8,1048576),{maxByteLength:capacity*8}):
+    new ArrayBuffer(capacity*8);
+  let faces=new Uint32Array(storage,0,storage.byteLength/4);
   const sets=Array.from({length:6},()=>[]);
   const palette=new Uint32Array(original.length);
   for(let id=0;id<original.length;id++)if(original[id]?.length)palette[id]=draftColor(original[id]);
@@ -55,7 +63,12 @@ async function fineShell(regions,tiles,original,step,budget,task){
     for(let side=0;side<6;side++){
       const count=counts[side],array=temp[side];
       if(!count)continue;
-      if(used+count*2>faces.length)return;
+      const required=used+count*2;
+      if(required>capacity*2)return;
+      if(required>faces.length){
+        storage.resize(Math.min(capacity*8,Math.max(storage.byteLength*2,required*4)));
+        faces=new Uint32Array(storage,0,storage.byteLength/4);
+      }
       sets[side].push({at:used/2,count,x:(X+right)*.25-.5,y:(lo+hi+1)*.25-.5,z:(Z+bottom)*.25-.5,
         sx:(right-X)*.25,sy:(hi-lo+1)*.25,sz:(bottom-Z)*.25});
       for(let i=0;i<count;i++){
@@ -65,5 +78,8 @@ async function fineShell(regions,tiles,original,step,budget,task){
     }
     if(performance.now()>next){await pause();if(!task.active)return}
   }
-  return used?{faces:faces.slice(0,used),sets,step}:null;
+  if(!used)return null;
+  const result=growable?new Uint32Array(storage.transferToFixedLength(used*4)):
+    used===faces.length?faces:faces.slice(0,used);
+  return {faces:result,sets,step};
 }

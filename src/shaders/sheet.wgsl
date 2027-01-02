@@ -1,7 +1,7 @@
 
 // Trace through the true depth of every mosaic plane. Only the rectangle
 // under this sample is fetched, including its original size and material.
-fn traceDense(ray:vec3f,n:vec3f,s:ptr<function,Composite>){
+fn traceDense(ray:vec3f,n:vec3f,screenUV:vec2f,s:ptr<function,Composite>){
   let inv=1.0/select(n,vec3f(1e-25),abs(n)<vec3f(1e-8));
   let low=vec2f(bitcast<f32>(info[0]),bitcast<f32>(info[1]));
   let high=vec2f(bitcast<f32>(info[4]),bitcast<f32>(info[5]));
